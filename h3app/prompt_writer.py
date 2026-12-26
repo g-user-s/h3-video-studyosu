@@ -204,7 +204,10 @@ Additional rules for reference pictures:
 - Only something taken from a reference gets a <Subject N> label; describe any other person in plain words.
 - Every defined <Subject N> appears with its label in detailed_description and has its own retention_analysis
   line: "<Subject N> (appears in [Shot 1], [Shot 2]): fully_preserved - ...". No (Sx) in retention_analysis.
-- Open detailed_description with one or two style sentences before [Shot 1] and make it 350-500 words long.
+- Open detailed_description with one or two style sentences before [Shot 1]. It is normally 350-500 words; with a lot
+  of dialogue, fitting the spoken timeline comes first. Never pad it.
+- If a subject deliberately looks different from its definition in this video (wet hair, hat off), keep the definition
+  and write the change in detailed_description with "partially_preserved" in its retention_analysis line.
 - If an extra person enters, count them: never claim a fixed number of people for the whole shot.
 
 {rules}
@@ -606,7 +609,7 @@ def rewrite(request, seconds, api_key, model, images=(), retries=1, log=print, s
             break
         log(f"Gemini çıktısında sorun ({attempt + 1}. deneme): " + " | ".join(problems))
         contents = [head + f"\n\nYour previous answer:\n{prompt}\n\nFix these problems and output the full "
-                    "corrected prompt only:\n- " + "\n- ".join(problems + rules["warnings"])] + _image_parts(images, roles)
+                    "corrected prompt only:\n- " + "\n- ".join(problems + prompt_audit.retry_hints(rules["warnings"]))] + _image_parts(images, roles)
     if rules["warnings"]:
         log("ℹ️ Rehber önerileri (üretimi durdurmaz): " + " | ".join(rules["warnings"]))
     return prompt, problems
@@ -845,14 +848,19 @@ def block_request(block_info, style=config.DEFAULT_STYLE, audio_mode=config.DEFA
 def rewrite_blocks(plan, api_key, model, images=(), retries=1, log=print, style=config.DEFAULT_STYLE,
                    audio_mode=config.DEFAULT_AUDIO_MODE, idea="", roles=None):
     """Plandaki her blok için H3 prompt'u üretir: [{'block', 'seconds', 'request', 'prompt', 'problems'}]."""
-    out, locked = [], {}
+    out, locked = [], []
     for binfo in blocks_from_plan(plan):
         req = block_request(binfo, style=style, audio_mode=audio_mode, idea=idea)
         log(f"Blok {binfo['block']} ({binfo['seconds']} sn, {len(binfo['shots'])} çekim) H3 prompt'u yazılıyor…")
         prompt, probs = rewrite(req, binfo["seconds"], api_key, model, images=images, retries=retries, log=log,
                                 style=style, audio_mode=audio_mode, roles=roles, block=True)
         # Karakter/mekân tanımları her blokta birebir aynı olsun: ilk geçtiği bloktaki tanım sonrakilere kopyalanır
-        prompt = prompt_audit.lock_definitions(prompt, locked)
+        prompt, relocked = prompt_audit.lock_definitions(prompt, locked)
+        if relocked:
+            log(f"🔒 Blok {binfo['block']}: " + ", ".join(f"<Subject {n}>" for n in relocked)
+                + " tanımı önceki blokla aynı yapıldı.")
+            rules = prompt_audit.audit(prompt, binfo["seconds"], len(images))["errors"]
+            probs = probs + [e for e in rules if e not in probs]
         out.append({"block": binfo["block"], "seconds": binfo["seconds"], "request": req,
                     "prompt": prompt, "problems": probs})
     return out

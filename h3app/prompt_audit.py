@@ -2,10 +2,13 @@
 denetlenebilen kuralları + bloklar arası tutarlılık.
 
 - `audit(prompt)`        → {"errors", "warnings"}: hata üretimi durdurur, uyarı yalnızca bildirilir.
-- `audit_blocks(blocks)` → aynı görselin tanımı bloklar arasında aynı mı (kod ile, istek harcamaz).
+- `audit_blocks(blocks)` → aynı kişinin/mekânın tanımı bloklar arasında aynı mı (kod ile, istek harcamaz).
 - `autofix(prompt)`      → anlam değiştirmeyen biçim hatalarını düzeltir (yalnızca Gemini çıktısına uygulanır).
 - `lock_definitions`     → özne tanımlarını önceki blokların tanımına kilitler.
 - `CONTINUITY_PROMPT`    → konum, duruş, eşya, kişi sayısı ve ses gibi anlam gerektiren denetim (Gemini ile).
+
+Replik (<d>...</d>) ve çift tırnak içindeki ekran yazısı kullanıcının metnidir: etiket aranırken yok sayılır,
+hiçbir düzeltme onlara dokunmaz.
 """
 
 import re
@@ -14,34 +17,74 @@ T2V_FIELDS = ("integrated_multimodal_description:", "overall_soundscape:", "non_
 REF_FIELDS = ("subject_definitions:", "summary:", "retention_analysis:", "detailed_description:",
               "overall_soundscape:", "non_diegetic_music:")
 VISUAL_MARKERS = ("fully_preserved", "partially_preserved", "attribute_transfer", "weak_reference")
-WORDS_MIN, WORDS_MAX = 350, 500      # ref-en.txt 5.2: üretim görevlerinde detailed_description uzunluğu
+AUDIO_MARKERS = ("fully_copy", "partially_copy", "reference", "weak_reference")
+TASK_TYPES = ("keyframe completion", "reference generation", "video editing", "video continuation",
+              "audio reuse", "audio reference")
+# ref-en.txt 5.2 "normally 350-500" der ve replik yoğun işi ayırır; rehberin kendi örneği 326 kelime. Uyarı eşiği gevşek.
+WORDS_MIN, WORDS_MAX = 300, 550
 TR_SYLLABLES_PER_SEC = 6.0           # tahmin: hızlıca ama anlaşılır Türkçe konuşma
 SPEECH_MARGIN = 1.0                  # repliğin bitişi ile çekim sonu arasında en az bu kadar saniye kalsın
+WORD_COUNT_NOTE = "detailed_description uzunluğu"
 
 _SHOT_RE = re.compile(r"\[Shot (\d+)\]")
 _TS_RE = re.compile(r"\s*At (\d{2}):(\d{2})\.(\d{3})(?!\d)")
-_ANY_TS_RE = re.compile(r"\s*,?\s*At \d{1,2}:\d{2}(?:\.\d+)?(?:\s*seconds?)?\s*,?\s*", re.I)
+_ANY_TS_RE = re.compile(r"\s*,?\s*At \d{1,2}:\d{2}(?:\.\d+)?(?:\s*(?:seconds?|s)\b)?\s*,?\s*", re.I)
 _SPK_RE = re.compile(r"\((S\d+(?:\s*,\s*S\d+)*)\)")
 _SUBJ_RE = re.compile(r"<Subject (\d+)>")
+_LABEL_RE = re.compile(r"<(Subject|Picture|Video|Audio) (\d+)>")
+_ENTRY_RE = re.compile(r"^[ \t]*(?:[-*][ \t]+)?<(Subject|Picture|Video|Audio) (\d+)>", re.M)
 _D_RE = re.compile(r"<d>(.*?)</d>", re.S)
+_QUOTE_RE = re.compile(r'"[^"\n]{1,200}"')
 _AT_ABOUT_RE = re.compile(r"\bat about (\d+(?:\.\d+)?) seconds?", re.I)
-_VOICE_RE = re.compile(r"\b(voice|voiced|tenor|baritone|bass|alto|soprano|timbre|pitch|pitched|raspy|gravelly|husky)\b", re.I)
+_VOICE_RE = re.compile(r"\b(voices?|voiced|tenor|baritone|bass|alto|soprano|timbre|pitch|pitched|rasp|raspy|gravelly|"
+                       r"husky|breathy|hoarse|nasal|soft-spoken|shrill)\b", re.I)
+# Repliksiz ses: '(S1) laughs softly' gibi, fiil numaradan hemen sonra gelir
+_SOUND_RE = re.compile(r"\((S\d+(?:\s*,\s*S\d+)*)\)[^.;()]{0,60}?\b(?:laugh|chuckl|giggl|groan|sigh|sing|sang|hum|gasp|"
+                       r"yawn|shout|scream|cough|sob)\w*", re.I)
+_SPEECH_KEYFRAME = ("For the target video, at 0.00 seconds", "How the reference pictures align with the target video")
+_LISTENER_RE = re.compile(r"\b(?:to|toward|towards|at|tells|asks|facing|beside|with|behind)\s+"
+                          r"(?:(?!and\b|then\b|while\b|as\b)[\w'’-]+\s+){0,5}(?:<Subject \d+>\s*)?$", re.I)
+_LOCK_RE = re.compile(r"only <Subject \d+>[^.]*\bspeaks?\b|do(?:es)? not speak|"
+                      r"\b(?:lips|mouths?)\b[^.]{0,60}\b(?:closed|not move|never mov\w+|together|still)\b|"
+                      r"\bclosed (?:lips|mouths?)\b|\bclos\w+ (?:his|her|their|its) (?:lips|mouths?)\b", re.I)
+_ABSENT_RE = re.compile(r"\b(?:not visible|not in (?:the )?(?:frame|shot)|no longer (?:visible|in)|off-?screen|"
+                        r"out of (?:frame|sight)|has left|have left|is gone|absent)\b", re.I)
+_STYLE_RE = re.compile(r"^[^.]{0,120}\b(?:style|aesthetic|motion|movement|gesture|pose|expression|visual effect)\b", re.I)
+_ENV_RE = re.compile(r"scene anchor|environment|\bis the (?:[\w-]+ ){0,3}(?:place|room|setting|background|scene)\b", re.I)
+_PROP_RE = re.compile(r"prop reference", re.I)
+_MALE = re.compile(r"\b(?:man|boy|he|his|gentleman|father|grandfather)\b", re.I)
+_FEMALE = re.compile(r"\b(?:woman|girl|she|her|lady|mother|grandmother)\b", re.I)
 _NUM = {"two": 2, "three": 3, "four": 4, "five": 5, "six": 6}
 
 
-def sections(prompt):
-    """{alan: gövde}; alan adları satır başında aranır."""
-    text = prompt or ""
+def _mask(text):
+    """Replik ve tırnak içi yazıyı aynı uzunlukta boşlukla değiştirir (konumlar kaymaz)."""
+    text = _D_RE.sub(lambda m: "<d>" + re.sub(r"\S", " ", m.group(1)) + "</d>", text or "")
+    return _QUOTE_RE.sub(lambda m: '"' + " " * (len(m.group(0)) - 2) + '"', text)
+
+
+def _outside_quotes(text, fn):
+    """fn'i yalnızca replik ve tırnak dışındaki parçalara uygular."""
+    out, last = [], 0
+    for m in re.finditer(_D_RE.pattern + "|" + _QUOTE_RE.pattern, text, re.S):
+        out += [fn(text[last:m.start()]), m.group(0)]
+        last = m.end()
+    return "".join(out + [fn(text[last:])])
+
+
+def _field_marks(text):
     names = REF_FIELDS if is_ref(text) else T2V_FIELDS
-    found = []
-    for f in names:
-        m = re.search(r"^[ \t]*" + re.escape(f), text, re.M)
-        if m:
-            found.append((m.start(), m.end(), f))
-    found.sort()
-    out = {}
+    found = [(m.start(), m.end(), f) for f in names
+             for m in re.finditer(r"^[ \t]*" + re.escape(f), text or "", re.M)]
+    return sorted(found)
+
+
+def sections(prompt):
+    """{alan: gövde}; alan adları satır başında aranır, yinelenen alanda ilki geçerlidir."""
+    text = prompt or ""
+    found, out = _field_marks(text), {}
     for i, (_, end, f) in enumerate(found):
-        out[f] = text[end:found[i + 1][0] if i + 1 < len(found) else len(text)].strip()
+        out.setdefault(f, text[end:found[i + 1][0] if i + 1 < len(found) else len(text)].strip())
     return out
 
 
@@ -50,35 +93,77 @@ def is_ref(prompt):
 
 
 def _shots(desc):
-    """[(numara, metin)]: yalnızca satır başındaki ya da sıradaki [Shot N] çekim başlangıcı sayılır; cümle içindeki
-    '[Shot 1]' gibi geri atıflar sayılmaz."""
-    marks, expected = [], 1
-    for m in _SHOT_RE.finditer(desc):
-        n = int(m.group(1))
-        line_start = not desc[desc.rfind("\n", 0, m.start()) + 1:m.start()].strip()
-        if n == expected or line_start:
+    """[(numara, metin)]. Çekim başlangıcı cümle başındadır ve ya zaman damgası taşır ya da sıradaki numaradır;
+    '[Shot 1]' / '[Shot 2]' gibi atıflar (cümle içinde ya da satır başında) sayılmaz."""
+    text, marks, expected = _mask(desc), [], 1
+    for m in _SHOT_RE.finditer(text):
+        n, before = int(m.group(1)), text[:m.start()].rstrip()
+        at_start = not before or "\n" in text[len(before):m.start()] or before[-1] in ".!?>\"”:"
+        stamped = bool(_ANY_TS_RE.match(text, m.end()))
+        opens = bool(re.match(r"\s*[A-Z<]", text[m.end():]))
+        if (n == 1 and expected == 1) or (stamped and at_start and (n >= expected or n > 1)) \
+                or (n == expected and at_start and opens):
             marks.append((n, m.start(), m.end()))
             expected = n + 1
     return [(n, desc[e:marks[i + 1][1] if i + 1 < len(marks) else len(desc)]) for i, (n, _, e) in enumerate(marks)]
 
 
+def _entries(body):
+    """[(tür, no, metin)]: satır başındaki etiketle başlayan kayıtlar; devam satırları kayda dahildir."""
+    body = body or ""
+    ms = list(_ENTRY_RE.finditer(body))
+    return [(m.group(1), int(m.group(2)), body[m.start():ms[i + 1].start() if i + 1 < len(ms) else len(body)].strip())
+            for i, m in enumerate(ms)]
+
+
 def _definitions(body):
-    """{özne no: tanım satırı}"""
-    return {int(m.group(1)): m.group(0).strip()
-            for m in re.finditer(r"^[ \t]*<Subject (\d+)>[^\n:]*?\b(?:is|are)\b[^\n]*", body or "", re.M)}
+    """{özne no: tanım}; 'is', 'denotes', ':' ya da '(Reference role: ...)' ile yazılmış tanımların hepsi."""
+    out = {}
+    for kind, n, text in _entries(body):
+        if kind == "Subject":
+            out.setdefault(n, text)
+    return out
 
 
-def _pictures(line):
-    return tuple(sorted(set(re.findall(r"<(?:Picture|Video) \d+>", line))))
+def _pictures(text):
+    return frozenset(re.findall(r"<(?:Picture|Video) \d+>", text))
 
 
-def _characters(defs):
-    env = re.compile(r"scene anchor|environment|prop reference|\bis the (?:place|room|setting)\b", re.I)
-    return [n for n, line in defs.items() if not env.search(line)]
+def _kind(text):
+    if _PROP_RE.search(text):
+        return "prop"
+    if _ENV_RE.search(text):
+        return "env"
+    if "identity anchor" not in text.lower() and _STYLE_RE.search(re.sub(r"^\W*<Subject \d+>", "", text).split(",")[0]):
+        return "style"
+    return "char"
+
+
+def _gender(text):
+    m, f = bool(_MALE.search(text)), bool(_FEMALE.search(text))
+    return "m" if m and not f else "f" if f and not m else None
 
 
 def _syllables(text):
     return len(re.findall(r"[aeıioöuüâîûAEIİOÖUÜÂÎÛ]", text))
+
+
+def _check_structure(text, sec, fields, errors):
+    marks = _field_marks(text)
+    missing = [f for f in fields if f not in sec]
+    names = [f for _, _, f in marks]
+    if missing:
+        errors.append("Eksik bölüm: " + ", ".join(missing))
+    elif [f for f in dict.fromkeys(names)] != list(fields):
+        errors.append("Bölümlerin sırası yanlış.")
+    for f in sorted({f for f in names if names.count(f) > 1}):
+        errors.append(f"Yinelenen bölüm: {f}")
+    for f, body in sec.items():
+        if not body:
+            errors.append(f"Boş bölüm: {f}")
+    lead = text[:marks[0][0]].strip() if marks else ""
+    if lead and not (not is_ref(text) and lead.startswith(_SPEECH_KEYFRAME)):
+        errors.append(f"İlk bölümden önce fazladan metin var: \"{lead[:40]}\"")
 
 
 def _check_shots(shots, seconds, errors, warnings):
@@ -87,7 +172,7 @@ def _check_shots(shots, seconds, errors, warnings):
         if n != i + 1:
             errors.append(f"Çekim numaraları sıralı değil: [Shot {n}] yerine [Shot {i + 1}] beklenir.")
         ts = _TS_RE.match(body)
-        start = int(ts[1]) * 60 + int(ts[2]) + int(ts[3]) / 1000 if ts else None
+        start = int(ts[1]) * 60 + int(ts[2]) + int(ts[3]) / 1000 if ts and int(ts[2]) < 60 else None
         if i == 0:
             if _ANY_TS_RE.match(body):
                 errors.append("[Shot 1] zaman damgası almaz; 'At 00:00.000' ifadesini sil.")
@@ -108,10 +193,35 @@ def _check_shots(shots, seconds, errors, warnings):
     return starts
 
 
+def _speaker_of(before):
+    """Replikten önceki metinden konuşanın numaraları; 'to <Subject 2> (S2)' gibi dinleyiciler atlanır."""
+    sentence = re.split(r"(?<=[.!?])\s+", before.rstrip())[-1]
+    for scope in (sentence, before):
+        ids = list(_SPK_RE.finditer(scope))
+        talk = [m for m in ids if not _LISTENER_RE.search(scope[:m.start()])]
+        if ids:
+            return [int(x) for x in re.findall(r"\d+", (talk or ids)[-1].group(1))]
+    return []
+
+
 def _check_dialogue(desc, shots, starts, seconds, errors, warnings):
+    masked = _mask(desc)
     if desc.count("<d>") != desc.count("</d>"):
         errors.append("<d> ve </d> sayısı eşit değil.")
-    seen, last_end, voiced = set(), 0, {}
+    vocal, last_end, voiced = set(), 0, {}
+
+    def heard(ids):
+        for k in sorted(ids):
+            skipped = [j for j in range(1, k) if j not in vocal]
+            if k not in vocal and skipped:
+                errors.append(f"Konuşmacı numarası konuşma sırasına göre verilmeli: S{skipped[0]} konuşmadan S{k} konuşuyor.")
+            vocal.add(k)
+
+    def note_sounds(chunk):
+        """Repliksiz ses olayları da (gülme, inleme...) numara sırasına girer."""
+        for g in _SOUND_RE.findall(chunk):
+            heard(int(x) for x in re.findall(r"\d+", g))
+
     for m in _D_RE.finditer(desc):
         line = m.group(1).strip()
         tag = re.match(r"\[([^\]]+)\]\s*(.*)", line, re.S)
@@ -120,19 +230,23 @@ def _check_dialogue(desc, shots, starts, seconds, errors, warnings):
             errors.append(f"Replikte dil etiketi yok, <d>[Turkish] ...</d> olmalı: \"{short}\"")
         elif not tag.group(2).strip():
             errors.append("Boş <d> bloğu var.")
-        before = desc[last_end:m.start()]
-        ids = _SPK_RE.findall(before)
-        if not ids:
+        before = masked[last_end:m.start()]
+        cut = max(before.rfind(". "), before.rfind(".\n"), before.rfind("! "), before.rfind("? "))
+        note_sounds(before[:cut + 1] if cut >= 0 else "")
+        sentence = before[cut + 1:] if cut >= 0 else before
+        # ref-en.txt 5.4: söz doğrudan <Audio N> kaydından geliyorsa ayrıca konuşmacı numarası verilmez
+        ids = [] if re.search(r"<Audio \d+>", sentence) and not _SPK_RE.search(sentence) else _speaker_of(before)
+        if not ids and not re.search(r"<Audio \d+>", sentence):
             errors.append(f"Repliğin konuşmacısı (Sx) yazılmamış: \"{short}\"")
-        else:
-            seen |= {int(x) for g in _SPK_RE.findall(desc[:m.start()]) for x in re.findall(r"\d+", g)}
-            for k in (int(x) for x in re.findall(r"\d+", ids[-1])):
-                missing = [j for j in range(1, k) if j not in seen]
-                if missing:
-                    errors.append(f"Konuşmacı numarası konuşma sırasına göre verilmeli: S{missing[0]} hiç geçmeden S{k} konuşuyor.")
-                if k not in voiced:
-                    voiced[k] = bool(_VOICE_RE.search(before[-500:] + desc[m.end():m.end() + 120]))
+        heard(ids)
+        for k in ids:
+            if k not in voiced:
+                voiced[k] = bool(_VOICE_RE.search(before[-500:] + masked[m.end():m.end() + 120]))
         last_end = m.end()
+    note_sounds(masked[last_end:])
+    silent = sorted({int(x) for g in _SPK_RE.findall(masked) for x in re.findall(r"\d+", g)} - vocal)
+    if silent:
+        warnings.append("Hiç ses çıkarmayan karaktere konuşmacı numarası verilmez: " + ", ".join(f"S{k}" for k in silent) + ".")
     for k, ok in voiced.items():
         if not ok:
             warnings.append(f"S{k} için ses tarifi yok (tını, perde, hız); bloklar arasında ses değişebilir.")
@@ -154,75 +268,113 @@ def _check_dialogue(desc, shots, starts, seconds, errors, warnings):
             pos = m.end()
 
 
+def _visible_in(n, shots):
+    """Öznenin etiketiyle geçtiği çekimler; yalnızca 'görünmüyor/çıktı' diye anıldığı çekimler sayılmaz."""
+    label, out = f"<Subject {n}>", []
+    for k, body in shots:
+        hits = [s for s in re.split(r"(?<=[.!?])\s+", _mask(body)) if label in s]
+        if any(not _ABSENT_RE.search(s) for s in hits):
+            out.append(k)
+    return out
+
+
+def _check_summary(summary, errors, warnings):
+    m = re.match(r"\[([^\]]*)\]", summary)
+    if not m or m.group(1).startswith("Shot "):
+        if summary:
+            warnings.append("summary görev türüyle başlamalı (ör. '[reference generation] ...').")
+        return ""
+    parts = [p.strip() for p in m.group(1).split("+")]
+    bad = [p for p in parts if p not in TASK_TYPES]
+    if bad:
+        errors.append(f"summary görev türü geçersiz: [{', '.join(bad)}]; geçerliler: {', '.join(TASK_TYPES)}.")
+    return m.group(1)
+
+
 def _check_reference(sec, shots, errors, warnings):
+    raw = _entries(sec.get("subject_definitions:"))
     defs = _definitions(sec.get("subject_definitions:"))
+    defined = {(k, n) for k, n, _ in raw}
     ret, desc = sec.get("retention_analysis:", ""), sec.get("detailed_description:", "")
-    if re.search(r"\(S\d", ret):
+    masked = _mask(desc)
+    task = _check_summary(sec.get("summary:", ""), errors, warnings)
+    for k, n in sorted({x for x in defined if [(a, b) for a, b, _ in raw].count(x) > 1}):
+        errors.append(f"<{k} {n}> birden çok kez tanımlanmış.")
+    if _SPK_RE.search(ret):
         errors.append("retention_analysis içinde konuşmacı numarası (Sx) olmaz.")
-    if defs:
-        for n in sorted({int(x) for f in ("summary:", "retention_analysis:", "detailed_description:")
-                         for x in _SUBJ_RE.findall(sec.get(f, ""))} - set(defs)):
-            errors.append(f"<Subject {n}> kullanılmış ama subject_definitions içinde tanımlı değil.")
-    for n, line in defs.items():
-        if not re.search(r"<(?:Picture|Video|Audio) \d+>", line):
+    if raw:
+        cited = {(k, int(n)) for k, n in _LABEL_RE.findall(sec["subject_definitions:"])}
+        used = {(k, int(n)) for body in sec.values() for k, n in _LABEL_RE.findall(_mask(body))}
+        for k, n in sorted(used - defined):
+            if k == "Subject" or (k, n) not in cited:
+                errors.append(f"<{k} {n}> kullanılmış ama subject_definitions içinde tanımlı değil.")
+    for n, text in defs.items():
+        if not re.search(r"<(?:Picture|Video|Audio) \d+>", text):
             errors.append(f"<Subject {n}> bir referans görsele dayanmıyor; etiketi kaldırıp kişiyi/nesneyi düz metinle tarif et.")
     entries = {}
-    for m in re.finditer(r"^[ \t]*<Subject (\d+)>([^\n]*)", ret, re.M):
-        entries[int(m.group(1))] = m.group(2)
+    for k, n, text in _entries(ret):
+        entries.setdefault((k, n), re.sub(r"^\W*<\w+ \d+>", "", text))
     if entries:
-        for n in sorted(set(defs) - set(entries)):
-            errors.append(f"retention_analysis içinde <Subject {n}> satırı yok.")
-    unplaced = []
-    in_shots = {n: [k for k, body in shots if f"<Subject {n}>" in body] for n in set(defs) | set(entries)}
-    for n, rest in sorted(entries.items()):
-        if not re.search(r"\b(" + "|".join(VISUAL_MARKERS) + r")\b", rest):
-            errors.append(f"retention_analysis: <Subject {n}> için geçerli işaret yok ({', '.join(VISUAL_MARKERS)}).")
+        for k, n in sorted(defined - set(entries)):
+            errors.append(f"retention_analysis içinde <{k} {n}> satırı yok.")
+    unplaced, numbers = [], {k for k, _ in shots}
+    for (k, n), rest in sorted(entries.items()):
+        allowed = AUDIO_MARKERS if k == "Audio" else VISUAL_MARKERS
+        marker = re.match(r"\s*(?:\((?:[^()]|\([^()]*\))*\))?\s*:\s*(\w+)", rest)
+        if not marker or marker.group(1) not in allowed:
+            errors.append(f"retention_analysis: <{k} {n}> için geçerli işaret yok ({', '.join(allowed)}).")
+        if k != "Subject":
+            continue
         app = re.match(r"\s*\((?:appears in )([^)]*)\)", rest)
         if not app:
             unplaced.append(f"<Subject {n}>")
         elif shots:
-            said = sorted({int(x) for x in _SHOT_RE.findall(app.group(1))})
-            if in_shots.get(n) and said != sorted(set(in_shots[n])):
-                warnings.append(f"retention_analysis: <Subject {n}> için yazılan çekimler {said}, açıklamada geçtiği çekimler {in_shots[n]}.")
+            said = {int(x) for x in _SHOT_RE.findall(app.group(1))}
+            if said - numbers:
+                errors.append(f"retention_analysis: <Subject {n}> olmayan bir çekime atıf yapıyor {sorted(said - numbers)}.")
+            # Tersi (yazılı ama etiketle anılmamış) normaldir: rehberin kendi örneğinde de var
+            lost = sorted(set(_visible_in(n, shots)) - said)
+            if lost:
+                warnings.append(f"retention_analysis: <Subject {n}> {lost} numaralı çekimde de görünüyor ama satırında yazmıyor.")
     if unplaced:
         errors.append(f"retention_analysis satırlarında '(appears in [Shot N])' yok: {', '.join(unplaced)}.")
     if shots:
         for n in sorted(defs):
-            if f"<Subject {n}>" not in desc:
-                errors.append(f"<Subject {n}> tanımlı ama detailed_description içinde hiç geçmiyor; ya sahnede etiketle ya da tanımdan çıkar.")
-    chars = _characters(defs)
-    if "<d>" in desc and len(chars) >= 2 and not re.search(
-            r"only <Subject \d+>[^.]*\bspeaks?\b|(?:lips|mouths?)[^.]{0,60}\b(?:closed|not move|never mov\w+|together)\b|"
-            r"\bclosed (?:lips|mouths?)\b|do not speak", desc, re.I):
+            if f"<Subject {n}>" not in masked:
+                (warnings if _kind(defs[n]) == "style" else errors).append(
+                    f"<Subject {n}> tanımlı ama detailed_description içinde hiç geçmiyor; ya sahnede etiketle ya da tanımdan çıkar.")
+    if "<d>" in desc and sum(_kind(t) == "char" for t in defs.values()) >= 2 and not _LOCK_RE.search(masked):
         warnings.append("Konuşma kilidi yok: detailed_description içinde konuşmayanların dudaklarının kapalı olduğunu yaz.")
     words = len(desc.split())
-    if shots and not WORDS_MIN <= words <= WORDS_MAX:
-        warnings.append(f"detailed_description {words} kelime; rehberin hedefi {WORDS_MIN}-{WORDS_MAX}.")
-    if shots and not desc.split("[Shot 1]")[0].strip():
+    if shots and "video editing" not in task and not WORDS_MIN <= words <= WORDS_MAX:
+        warnings.append(f"{WORD_COUNT_NOTE}: {words} kelime; rehberde normali 350-500 (replik yoğun işte süre önceliklidir).")
+    if shots and not masked.split("[Shot 1]")[0].strip():
         warnings.append("[Shot 1]'den önce stil cümlesi yok (referanslı modda bir-iki cümle beklenir).")
     count = re.search(r"\bexactly (two|three|four|five|six|\d+) (?:men|women|people|persons|characters)\b[^.]*"
-                      r"(?:first frame to the last|at all times|throughout)", desc, re.I)
-    entering = re.search(r"\b(enters|comes in|walks in|steps in)\b", desc, re.I)
-    if count and entering:
+                      r"(?:first frame to the last|at all times|throughout)", masked, re.I)
+    if count and re.search(r"\b(enters|comes in|walks in|steps in)\b", masked, re.I):
         num = _NUM.get(count.group(1).lower(), count.group(1))
         warnings.append(f"Kişi sayısı çelişkili: baştan sona tam {num} kişi deniyor ama sahneye biri giriyor.")
 
 
-def audit(prompt, seconds=None, n_images=0):
-    """Tek prompt'un denetimi. seconds verilirse kesme ve replik süreleri de denetlenir."""
+def audit(prompt, seconds=None, n_images=None):
+    """Tek prompt'un denetimi. seconds verilirse kesme ve replik süreleri de denetlenir. n_images: üretimde yüklü
+    görsel sayısı (None: bilinmiyor, ör. komut satırı); verilirse prompt'un modu ve görsel numaraları da denetlenir."""
     errors, warnings = [], []
     text = (prompt or "").strip()
-    fields = REF_FIELDS if n_images or is_ref(text) else T2V_FIELDS
+    ref = is_ref(text)
     sec = sections(text)
-    missing = [f for f in fields if f not in sec]
-    if missing:
-        errors.append("Eksik bölüm: " + ", ".join(missing))
-    elif [f for f in sec if f in fields] != list(fields):
-        errors.append("Bölümlerin sırası yanlış.")
-    desc = sec.get("detailed_description:" if is_ref(text) else "integrated_multimodal_description:", "")
+    _check_structure(text, sec, REF_FIELDS if n_images or ref else T2V_FIELDS, errors)
+    if n_images == 0 and ref:
+        errors.append("Prompt referanslı (Ref2VA) ama hiç görsel yüklenmemiş.")
+    if n_images:
+        extra = sorted({int(n) for n in re.findall(r"<Picture (\d+)>", _mask(text)) if not 1 <= int(n) <= n_images})
+        if extra:
+            errors.append(f"Yüklenmemiş görsele atıf var: {', '.join(f'<Picture {n}>' for n in extra)} (yüklü: {n_images}).")
+    desc = sec.get("detailed_description:" if ref else "integrated_multimodal_description:", "")
     shots = _shots(desc)
-    if desc and not shots:
-        warnings.append("Açıklamada [Shot 1] yok.")
+    if len(desc.split()) > 20 and not shots:
+        errors.append("Açıklamada [Shot 1] yok.")
     starts = _check_shots(shots, seconds, errors, warnings)
     _check_dialogue(desc, shots, starts, seconds, errors, warnings)
     for f, body in sec.items():
@@ -234,47 +386,104 @@ def audit(prompt, seconds=None, n_images=0):
         warnings.append("overall_soundscape konuşmayı anlatıyor; bu bilgi ana açıklamada olmalı.")
     if len(re.findall(r"[.!?](?:\s|$)", ses)) > 4:
         warnings.append("overall_soundscape 1-4 cümle olmalı.")
-    if is_ref(text):
+    if ref:
         _check_reference(sec, shots, errors, warnings)
     return {"errors": list(dict.fromkeys(errors)), "warnings": list(dict.fromkeys(warnings))}
 
 
-def _by_picture(prompt):
-    """{görseller: (özne no, tanım)}; aynı görselden birden çok özne çıkıyorsa o görsel atlanır."""
-    out, dup = {}, set()
-    for n, line in _definitions(sections(prompt).get("subject_definitions:")).items():
-        key = _pictures(line)
-        if key in out:
-            dup.add(key)
-        if key:
-            out[key] = (n, line)
-    return {k: v for k, v in out.items() if k not in dup}
+def retry_hints(warnings):
+    """Gemini'ye düzeltme isteğinde yollanacak uyarılar: kelime sayısı yollanmaz, dolgu yazdırır."""
+    return [w for w in warnings if not w.startswith(WORD_COUNT_NOTE)]
 
 
-def _body(line):
-    return re.sub(r"\s+", " ", _SUBJ_RE.sub("<Subject>", line, count=1)).strip()
+# --- Bloklar arası tanım tutarlılığı ---------------------------------------------------------------------------------
+
+def _subjects(prompt):
+    """[{'n','text','pics','kind','gender','changed'}]; changed: retention satırı fully_preserved değil (bilerek değişim)."""
+    sec = sections(prompt)
+    marker = {n: re.search(r":\s*(\w+)", re.sub(r"^\W*<\w+ \d+>\s*(?:\([^)]*\))?", "", t))
+              for k, n, t in _entries(sec.get("retention_analysis:")) if k == "Subject"}
+    return [{"n": n, "text": t, "pics": _pictures(t), "kind": _kind(t), "gender": _gender(t),
+             "changed": bool(marker.get(n) and marker[n].group(1) in VISUAL_MARKERS[1:])}
+            for n, t in _definitions(sec.get("subject_definitions:")).items() if _pictures(t)]
 
 
-def audit_blocks(blocks):
-    """[{'block', 'prompt'}] → aynı görselin tanımı bloklarda birebir aynı değilse hata listesi."""
-    first, errors = {}, []
+def _pair(cur, known):
+    """cur öznelerini known içindeki aynı kişi/mekân/nesne ile eşler: {cur no: known kaydı}. Aynı görselden birden
+    çok özne çıkabilir, bir özne birden çok görselden gelebilir; emin olunamayan eşleşme yapılmaz."""
+    def fits(a, b):
+        return (a["pics"] & b["pics"] and a["kind"] == b["kind"]
+                and not (a["gender"] and b["gender"] and a["gender"] != b["gender"]))
+    out = {}
+    for a in cur:
+        cands = [b for b in known if fits(a, b)]
+        rivals = [c for c in cur if any(fits(c, b) for b in cands)]
+        if len(cands) == 1 and len(rivals) == 1:
+            out[a["n"]] = cands[0]
+        else:
+            same = [b for b in cands if b["n"] == a["n"]]
+            if same:
+                out[a["n"]] = same[0]
+    return out
+
+
+def _bare(text, numbers):
+    """Karşılaştırma için: (Sx) ve boşluk farkı atılır, özne atıfları ortak kimliğe çevrilir."""
+    text = _SUBJ_RE.sub(lambda m: f"<Subject {numbers.get(int(m.group(1)), '?' + m.group(1))}>", _SPK_RE.sub("", text))
+    return re.sub(r"\s+([,.;:])", r"\1", re.sub(r"\s+", " ", text)).strip(" -*")
+
+
+def audit_blocks(blocks, only=None):
+    """[{'block', 'prompt', 'name'?}] → aynı öznenin tanımı bloklarda aynı değilse hata listesi. Konuşmacı ve özne
+    numarası farkı sayılmaz; retention satırı 'partially_preserved' ise görünüm bilerek değişmiştir, o da sayılmaz.
+    only: yalnızca bu bloğu ilgilendiren farklar."""
+    known, errors = [], []
     for b in blocks:
-        for key, (_, line) in _by_picture(b["prompt"]).items():
-            if key not in first:
-                first[key] = (b["block"], _body(line))
-            elif first[key][1] != _body(line):
-                errors.append(f"Blok {b['block']}: {', '.join(key)} tanımı Blok {first[key][0]} ile aynı değil.")
+        name = b.get("name") or f"Blok {b['block']}"
+        cur = _subjects(b["prompt"])
+        pairs = _pair(cur, known)
+        ids = {a["n"]: pairs[a["n"]]["id"] if a["n"] in pairs else f"{b['block']}.{a['n']}" for a in cur}
+        for a in cur:
+            bare = _bare(a["text"], ids)
+            ref = pairs.get(a["n"])
+            if ref is None:
+                if not a["changed"]:
+                    known.append({**a, "id": ids[a["n"]], "bare": bare, "name": name, "block": b["block"]})
+            elif not a["changed"] and ref["bare"] != bare and only in (None, b["block"], ref["block"]):
+                errors.append(f"{name}: <Subject {a['n']}> ({', '.join(sorted(a['pics']))}) tanımı {ref['name']} ile aynı değil. "
+                              "Aynı yapın ya da görünüm bilerek değiştiyse retention satırını 'partially_preserved' yazın.")
     return errors
 
 
 def lock_definitions(prompt, locked):
-    """Tanımları `locked` ({görseller: tanım}) ile eşitler; yeni görselleri `locked`'a ekler. Özne numarası korunur."""
-    for key, (n, line) in _by_picture(prompt).items():
-        if key in locked:
-            prompt = prompt.replace(line, _SUBJ_RE.sub(f"<Subject {n}>", locked[key], count=1), 1)
-        else:
-            locked[key] = line
-    return prompt
+    """Tanımları önceki bloklardakiyle eşitler, yeni özneleri `locked` listesine ekler. (prompt, değişen özneler) döner.
+    Bloğun kendi özne ve konuşmacı numaraları korunur; 'partially_preserved' özneye ve eşlenemeyen atıf içeren
+    tanıma dokunulmaz."""
+    cur = _subjects(prompt)
+    pairs = _pair(cur, locked)
+    back = {ref["id"]: n for n, ref in pairs.items()}       # ortak kimlik → bu bloktaki numara
+    ids = {a["n"]: pairs[a["n"]]["id"] if a["n"] in pairs else f"{len(locked)}.{a['n']}" for a in cur}
+    changed = []
+    for a in cur:
+        ref = pairs.get(a["n"])
+        if a["changed"]:
+            continue
+        if ref is None:
+            locked.append({**a, "id": ids[a["n"]], "numbers": ids, "bare": _bare(a["text"], ids)})
+            continue
+        refs = {int(x) for x in _SUBJ_RE.findall(ref["text"])}
+        if ref["bare"] == _bare(a["text"], ids) or any(ref["numbers"].get(x) not in back for x in refs):
+            continue
+        new = _SUBJ_RE.sub(lambda m: f"<Subject {back[ref['numbers'][int(m.group(1))]]}>", ref["text"])
+        own = _SPK_RE.search(a["text"])
+        if own and _SPK_RE.search(new):
+            new = _SPK_RE.sub(own.group(0), new, count=1)
+        elif not own:
+            new = _SPK_RE.sub("", new)
+        new = re.sub(r"[ \t]{2,}", " ", re.sub(r"[ \t]+([,.;:])", r"\1", new))
+        prompt = prompt.replace(a["text"], new, 1)
+        changed.append(a["n"])
+    return prompt, changed
 
 
 def autofix(prompt):
@@ -289,28 +498,32 @@ def autofix(prompt):
     if ts:
         rest = new[ts.end():]
         new = new[:m.end()] + " " + rest[:1].upper() + rest[1:]
-    order = list(dict.fromkeys(int(x) for g in _SPK_RE.findall(new) for x in re.findall(r"\d+", g)))
-    renum = {}
-    if order and any("Konuşmacı numarası" in e for e in audit(prompt)["errors"]):
-        renum = {old: i for i, old in enumerate(order, 1)}
+        prompt = prompt.replace(desc, new, 1)
+    if any(e.startswith("Konuşmacı numarası") for e in audit(prompt)["errors"]):
+        masked, order, last = _mask(new), [], 0
+        for d in _D_RE.finditer(new):
+            chunk = masked[last:d.start()]
+            order += [int(x) for g in _SOUND_RE.findall(chunk) for x in re.findall(r"\d+", g)] + _speaker_of(chunk)
+            last = d.end()
+        order += [int(x) for g in _SPK_RE.findall(masked) for x in re.findall(r"\d+", g)]
+        renum = {old: i for i, old in enumerate(dict.fromkeys(order), 1)}
 
-    def swap(t):
-        return _SPK_RE.sub(lambda g: "(" + re.sub(r"\d+", lambda d: str(renum.get(int(d[0]), int(d[0]))), g[1]) + ")", t)
-    if renum:
-        new = swap(new)
-    prompt = prompt.replace(desc, new, 1)
+        def swap(t):
+            return _SPK_RE.sub(lambda g: "(" + re.sub(r"\d+", lambda d: str(renum.get(int(d[0]), int(d[0]))), g[1]) + ")", t)
+        # Tüm bölümlerde birlikte değişir ki kişi-numara bağı kopmasın; replik ve ekran yazısı aynen kalır
+        fixed = _outside_quotes(prompt, swap)
+        if not any(e.startswith("Konuşmacı numarası") for e in audit(fixed)["errors"]):
+            prompt = fixed
     sec = sections(prompt)
-    if renum and sec.get("subject_definitions:"):
-        defs = sec["subject_definitions:"]
-        prompt = prompt.replace(defs, swap(defs), 1)
     ret = sec.get("retention_analysis:")
     if ret:
-        shots = _shots(new)
+        shots, defs = _shots(sec[name]), _definitions(sec.get("subject_definitions:"))
 
         def add(mm):
-            where = [f"[Shot {k}]" for k, body in shots if f"<Subject {mm.group(2)}>" in body]
-            return f"{mm.group(1)} (appears in {', '.join(where)}):" if where else mm.group(0)
-        prompt = prompt.replace(ret, re.sub(r"^([ \t]*<Subject (\d+)>)[ \t]*:", add, ret, flags=re.M), 1)
+            n = int(mm.group(2))
+            where = [k for k, _ in shots] if _kind(defs.get(n, "")) == "env" else _visible_in(n, shots)
+            return f"{mm.group(1)} (appears in {', '.join(f'[Shot {k}]' for k in where)}):" if where else mm.group(0)
+        prompt = prompt.replace(ret, re.sub(r"^([ \t]*(?:[-*][ \t]+)?<Subject (\d+)>)[ \t]*:", add, ret, flags=re.M), 1)
     return prompt
 
 

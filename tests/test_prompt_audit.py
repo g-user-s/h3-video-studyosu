@@ -54,7 +54,7 @@ def test_good_prompts_are_clean():
     ("[Shot 1] A static", "[Shot 1] At 00:00.000, a static", "[Shot 1] zaman damgası"),
     ("[Shot 2] At 00:06.000, the", "[Shot 2] The", "[Shot 2] kesme zamanı eksik"),
     ("At 00:06.000", "At 00:12.000", "dışında"),
-    ("<Subject 2> (S1) asks", "<Subject 2> (S3) asks", "S1 hiç geçmeden S3"),
+    ("<Subject 2> (S1) asks", "<Subject 2> (S3) asks", "S1 konuşmadan S3"),
     ("<Subject 2> (S1) asks", "<Subject 2> asks", "konuşmacısı (Sx)"),
     ("[Turkish] İsterim", "İsterim", "dil etiketi"),
     ("<Subject 2> (appears in [Shot 1]):", "<Subject 2>:", "'(appears in [Shot N])' yok: <Subject 2>"),
@@ -63,6 +63,17 @@ def test_good_prompts_are_clean():
     ("<Subject 3> (appears in [Shot 1], [Shot 2]): fully_preserved - the room is retained.\n", "", "<Subject 3> satırı yok"),
     ("asks <Subject 1> a question", "asks <Subject 7> a question", "<Subject 7> kullanılmış"),
     ("overall_soundscape:\n", "", "Eksik bölüm"),
+    ("[reference generation]", "[banana]", "görev türü geçersiz"),
+    ("non_diegetic_music:\nN/A", "non_diegetic_music:", "Boş bölüm"),
+    ("non_diegetic_music:\nN/A", "non_diegetic_music:\nN/A\n\nsummary:\nx", "Yinelenen bölüm"),
+    ("subject_definitions:\n", "İşte prompt:\nsubject_definitions:\n", "fazladan metin"),
+    ("<Subject 3> is the tea", "<Subject 1> is a cat in <Picture 1>.\n<Subject 3> is the tea", "birden çok kez"),
+    ("Quiet room tone", "Quiet room tone near <Subject 8>", "<Subject 8> kullanılmış"),
+    ("At 00:06.000", "At 00:75.000", "kesme zamanı eksik ya da biçimi"),
+    ("[Shot 1], [Shot 2]): fully_preserved - his", "[Shot 1], [Shot 5]): fully_preserved - his", "olmayan bir çekime"),
+    ("fully_preserved - his", "kept - his", "geçerli işaret yok"),
+    ("[Shot 1] A static", "A static", "[Shot"),
+    ("<Subject 2> (S1) asks", "<Subject 1> (S1) listens. <Subject 2> (S2) asks", "S1 konuşmadan S2"),
 ])
 def test_rule_violations_are_errors(old, new, expected):
     assert old in GOOD
@@ -72,6 +83,7 @@ def test_rule_violations_are_errors(old, new, expected):
 def test_estimates_and_style_points_are_only_warnings():
     cases = [
         (GOOD.replace(FILL, "Short."), "kelime"),
+        (GOOD.replace("[reference generation] ", ""), "görev türüyle"),
         (GOOD.replace("Quiet room tone", "Quiet room tone; only <Subject 1> speaks"), "ana açıklamada"),
         (GOOD.replace(" in a deep, gravelly voice", ""), "S2 için ses tarifi"),
         (GOOD.replace("the camera cuts to", "a view of"), "kesme ifadesiyle"),
@@ -104,8 +116,8 @@ def test_definitions_are_locked_across_blocks_by_picture():
                           "<Subject 1> is an elderly man from <Picture 1> in a black hat.")
     blocks = [{"block": 1, "prompt": GOOD}, {"block": 2, "prompt": second}]
     assert any("Blok 2" in e and "<Picture 1>" in e for e in prompt_audit.audit_blocks(blocks))
-    locked = {}
-    fixed = [{"block": b["block"], "prompt": prompt_audit.lock_definitions(b["prompt"], locked)} for b in blocks]
+    locked = []
+    fixed = [{"block": b["block"], "prompt": prompt_audit.lock_definitions(b["prompt"], locked)[0]} for b in blocks]
     assert prompt_audit.audit_blocks(fixed) == [] and fixed[1]["prompt"] == GOOD
     # Bir karakterin blokta hiç olmaması hata değildir
     alone = GOOD.replace("<Subject 2> is the young woman in <Picture 2>, with a mustard cardigan.\n", "")
@@ -161,3 +173,139 @@ def test_cli_exit_codes_and_multi_block_files(tmp_path, capsys):
     assert "Blok 2: GEÇTİ" in capsys.readouterr().out
     f.write_text(GOOD.replace("(S1) asks", "asks"), encoding="utf-8")
     assert h3_rehber_kontrol.main([str(f)]) == 1
+
+
+# --- 26.12.2026 bağımsız denetiminin bulguları -----------------------------------------------------------------------
+
+DEF2 = "<Subject 2> is the young woman in <Picture 2>, with a mustard cardigan."
+
+
+@pytest.mark.parametrize("new", [
+    "<Subject 2>: the young woman in <Picture 2>, with a mustard cardigan.",
+    "<Subject 2> denotes the young woman in <Picture 2>, with a mustard cardigan.",
+    "<Subject 2> (Reference role: identity anchor) is the young woman in <Picture 2>.",
+    "<Subject 2> is the young woman with a mustard cardigan,\nwhose face comes from <Picture 2>.",
+    "- <Subject 2> is the young woman in <Picture 2>.",
+])
+def test_every_valid_way_to_write_a_definition_is_accepted(new):
+    assert errs(GOOD.replace(DEF2, new)) == []
+
+
+def test_autofix_never_touches_dialogue_or_screen_text_but_renumbers_everywhere_else():
+    p = (GOOD.replace("(S2)", "(S9)").replace("(S1)", "(S4)")
+         .replace("Dede, çay ister misin?", "(S4) numaralı koltuk, (S9) değil.")
+         .replace("A static medium", 'A sign reads "(S9) KAPISI". A static medium')
+         .replace("asks <Subject 1> a question", "(S4) asks <Subject 1> (S9) a question")
+         .replace("cardigan.", "cardigan, voiced as (S4)."))
+    out = prompt_audit.autofix(p)
+    assert "(S4) numaralı koltuk, (S9) değil." in out and '"(S9) KAPISI"' in out
+    assert "<Subject 2> (S1) asks <Subject 1> (S2) a question" in out and "voiced as (S1)" in out
+    assert "<Subject 1> (S2) answers" in out and errs(out) == []
+
+
+def test_autofix_shot1_timestamp_with_unit():
+    for ts in ("At 00:00.000s, a", "At 00:00.000 seconds, a", "At 00:00, a"):
+        assert prompt_audit.autofix(GOOD.replace("[Shot 1] A static", f"[Shot 1] {ts} static")) == GOOD
+
+
+def test_autofix_places_subjects_only_where_visible():
+    p = (GOOD.replace("<Subject 2> (appears in [Shot 1]):", "<Subject 2>:").replace("<Subject 3> (appears in [Shot 1], [Shot 2]):", "<Subject 3>:")
+         .replace("cuts to <Subject 1> in <Subject 3>.", "cuts to <Subject 1>. <Subject 2> has left the room."))
+    out = prompt_audit.autofix(p)
+    assert "<Subject 2> (appears in [Shot 1]):" in out                 # yalnızca 'çıktı' diye anıldığı çekim yazılmaz
+    assert "<Subject 3> (appears in [Shot 1], [Shot 2]):" in out       # mekân her çekimdedir
+
+
+def test_lock_keeps_block_numbers_and_deliberate_changes():
+    locked = []
+    first = GOOD.replace("cardigan.", "cardigan, sitting beside <Subject 1>, speaker (S1).")
+    prompt_audit.lock_definitions(first, locked)
+    # Bu blokta kadın <Subject 1> (S2), adam <Subject 2>
+    second = """subject_definitions:
+<Subject 1> is a girl from <Picture 2>, speaker (S2).
+<Subject 2> is a man from <Picture 1>.
+
+summary:
+x
+
+retention_analysis:
+<Subject 1> (appears in [Shot 1]): fully_preserved - x
+<Subject 2> (appears in [Shot 1]): fully_preserved - x"""
+    out, changed = prompt_audit.lock_definitions(second, locked)
+    assert changed == [1, 2]
+    assert "<Subject 1> is the young woman in <Picture 2>, with a mustard cardigan, sitting beside <Subject 2>, speaker (S2)." in out
+    assert prompt_audit.audit_blocks([{"block": 1, "prompt": first}, {"block": 2, "prompt": out}]) == []
+    # Bilerek değişen görünüm (partially_preserved) ezilmez ve hata sayılmaz
+    wet = second.replace("<Subject 2> (appears in [Shot 1]): fully_preserved", "<Subject 2> (appears in [Shot 1]): partially_preserved")
+    out, changed = prompt_audit.lock_definitions(wet, locked)
+    assert changed == [1] and "<Subject 2> is a man from <Picture 1>." in out
+    assert prompt_audit.audit_blocks([{"block": 1, "prompt": first}, {"block": 2, "prompt": out}]) == []
+
+
+def test_lock_replaces_whole_multiline_definition():
+    locked = []
+    prompt_audit.lock_definitions(GOOD, locked)
+    p = GOOD.replace(DEF2, "<Subject 2> is a woman in <Picture 2>,\nwearing a red coat.")
+    assert prompt_audit.lock_definitions(p, locked) == (GOOD, [2])
+
+
+def test_drift_is_found_when_pictures_are_shared_or_combined():
+    shared = GOOD.replace("<Picture 2>", "<Picture 1>")                # iki kişi aynı görselden
+    drift = shared.replace("a mustard cardigan", "a green coat")
+    assert any("<Subject 2>" in e for e in prompt_audit.audit_blocks([{"block": 1, "prompt": shared}, {"block": 2, "prompt": drift}]))
+    combined = GOOD.replace("in <Picture 1>, with", "in <Picture 1> and <Picture 4>, with")   # bir kişi iki görselden
+    assert any("<Subject 1>" in e for e in prompt_audit.audit_blocks([{"block": 1, "prompt": GOOD}, {"block": 2, "prompt": combined}]))
+    # Aynı görselden alınan mekân, kişinin tanımıyla karıştırılmaz
+    only_room = "subject_definitions:\n<Subject 1> is the room in <Picture 1>, an environment reference.\n\nsummary:\nx"
+    assert prompt_audit.lock_definitions(only_room, _seed(GOOD))[1] == []
+
+
+def _seed(prompt):
+    locked = []
+    prompt_audit.lock_definitions(prompt, locked)
+    return locked
+
+
+def test_reference_audio_and_style_subjects_follow_the_guide():
+    bgm = (GOOD.replace("<Subject 3> is the tea", "<Audio 1> is the background song.\n<Subject 3> is the tea")
+           .replace("<Subject 3> (appears", "<Audio 1>: partially_copy - the chorus is reused.\n<Subject 3> (appears")
+           .replace("[Shot 2] At", "When <Audio 1> reaches the phrase <d>[English] so lonely</d>, she nods.\n[Shot 2] At"))
+    assert errs(bgm) == []
+    assert any("<Audio 1>" in e for e in errs(bgm.replace("partially_copy", "banana")))
+    style = (GOOD.replace("<Subject 3> is the tea", "<Subject 4> is the watercolour style of <Picture 4>.\n<Subject 3> is the tea")
+             .replace("<Subject 3> (appears", "<Subject 4> (appears in [Shot 1]): weak_reference - x\n<Subject 3> (appears"))
+    assert errs(style) == [] and any("<Subject 4>" in w for w in warns(style))
+
+
+def test_listener_and_shot_references_are_not_misread():
+    p = GOOD.replace("<Subject 2> (S1) asks in", "<Subject 2> (S1) says to <Subject 1> (S2) in")
+    assert errs(p) == []
+    p = GOOD.replace("[Shot 2] At", "[Shot 1] lighting stays the same, and [Shot 2] follows it.\n[Shot 2] At")
+    assert errs(p) == []
+
+
+def test_mode_and_picture_count_are_checked_when_known():
+    assert errs(GOOD, n_images=3) == []
+    assert any("<Picture 3>" in e for e in errs(GOOD, n_images=2))
+    assert any("hiç görsel" in e for e in errs(GOOD, n_images=0))
+    i2v = ("For the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.\n\n"
+           + prompt_writer.EXAMPLE_OUTPUT)
+    assert errs(i2v) == []
+
+
+def test_word_count_is_not_sent_back_to_gemini():
+    w = warns(GOOD.replace(FILL, "Short."))
+    assert w and prompt_audit.retry_hints(w) == []
+
+
+def test_reroll_is_checked_against_other_blocks(monkeypatch):
+    from h3app import ui
+    monkeypatch.setattr(ui, "FAKE", False)
+    drift = GOOD.replace("a mustard cardigan", "a green coat")
+    said = []
+    other = [{"block": 1, "prompt": GOOD}]
+    assert not ui._audit_gate([{"block": 2, "seconds": 10, "prompt": drift}], 3, said.append, others=other)
+    assert "aynı değil" in said[-1]
+    # Diğer iki blok arasındaki eski fark, üçüncü bloğun yenilenmesini durdurmaz
+    assert ui._audit_gate([{"block": 3, "seconds": 10, "prompt": GOOD}], 3, said.append,
+                          others=other + [{"block": 2, "prompt": drift}])

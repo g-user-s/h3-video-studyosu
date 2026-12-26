@@ -274,8 +274,9 @@ def _ready(typed_key, model):
     return key, model, None
 
 
-def _audit_gate(blocks, n_images, say):
-    """Üretimden hemen önce rehber denetimi: [{'block', 'seconds', 'prompt'}]. Kural hatası varsa False (üretim başlamaz)."""
+def _audit_gate(blocks, n_images, say, others=()):
+    """Üretimden hemen önce rehber denetimi: [{'block', 'seconds', 'prompt'}]. Kural hatası varsa False (üretim başlamaz).
+    others: tek blok yenilenirken diğer bloklar; yalnızca yenilenen blokla tanım farkları için okunur."""
     errors, many = [], len(blocks) > 1
     for b in blocks:
         r = prompt_audit.audit(b["prompt"], b["seconds"], n_images)
@@ -283,7 +284,10 @@ def _audit_gate(blocks, n_images, say):
         errors += [tag + e for e in r["errors"]]
         if r["warnings"]:
             say(f"ℹ️ {tag}Rehber önerileri: " + " | ".join(r["warnings"]))
-    errors += prompt_audit.audit_blocks(blocks)
+    if others:
+        errors += prompt_audit.audit_blocks(sorted([*blocks, *others], key=lambda b: b["block"]), only=blocks[0]["block"])
+    else:
+        errors += prompt_audit.audit_blocks(blocks)
     if not errors:
         say("Rehber denetimi geçti.")
         return True
@@ -658,7 +662,8 @@ def _reroll_job(block_num, new_seed, method, block_prompts_text, audio_mode, mus
         yield out(); return
     edited = {b["block"]: b["prompt"] for b in _parse_block_prompts(block_prompts_text)}.get(bnum)
     if not _audit_gate([{"block": bnum, "seconds": bstate["blocks"][bnum]["seconds"],
-                         "prompt": edited or bstate["blocks"][bnum]["prompt"]}], len(bstate.get("images") or []), say):
+                         "prompt": edited or bstate["blocks"][bnum]["prompt"]}], len(bstate.get("images") or []), say,
+                       others=[{"block": k, "prompt": v["prompt"]} for k, v in bstate["blocks"].items() if k != bnum]):
         yield out(); return
     if not _lock.acquire(blocking=False):
         say("❌ Başka bir üretim sürüyor; bitmesini bekleyin.")

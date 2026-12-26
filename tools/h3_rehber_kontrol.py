@@ -40,7 +40,7 @@ def main(argv=None):
     blocks = [b for p in a.dosyalar for b in load(p, a.saniye)]
     bad = False
     for i, b in enumerate(blocks, 1):
-        b["block"] = i
+        b["block"] = i          # sıra; mesajlarda dosyadaki başlık (name) yazılır
         r = prompt_audit.audit(b["prompt"], b["seconds"])
         bad |= bool(r["errors"])
         print(f"{b['name']}: {'GEÇEMEDİ' if r['errors'] else 'GEÇTİ'}")
