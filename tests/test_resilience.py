@@ -201,8 +201,8 @@ def test_runner_repeats_last_snapshot_while_job_is_quiet(monkeypatch):
 def test_message_names_model_that_actually_wrote(monkeypatch):
     ui = _ui(monkeypatch)
     notes = ["⚠️ a yanıt vermedi; yedek modele geçiliyor: b", "↪️ Bu adım yedek modelle yazıldı: gemini-3.5-flash-lite"]
-    assert ui._used_model(notes, "gemini-helium") == "gemini-3.5-flash-lite"
-    assert ui._used_model([], "gemini-helium") == "gemini-helium"
+    assert ui._used_model(notes, "gemini-4-helium") == "gemini-3.5-flash-lite"
+    assert ui._used_model([], "gemini-4-helium") == "gemini-4-helium"
 
 
 def test_colab_proxy_host_only_for_colab_dev(monkeypatch):

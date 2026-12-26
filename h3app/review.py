@@ -8,8 +8,10 @@ model sırasını kullanır ve lite modeller burada kullanılmaz. Gemini'ye ula�
 """
 
 import os
+import re
 import subprocess
 import tempfile
+import unicodedata
 
 from . import config, prompt_writer
 
@@ -21,11 +23,15 @@ or hear, with timestamps. Check at least:
 2. Camera logic: unexplained point-of-view shots, sudden jumps or cuts the prompt did not ask for.
 3. Identity: does each character match the reference picture / description for the whole clip?
 4. Scene and style consistency over time; text or lettering that should not be there.
-5. Speech: are the quoted lines spoken, in the right language, by the right character, with lips in sync?
+5. Speech: transcribe every spoken line EXACTLY as heard, word by word, in the "transcript" field.
+   Do not correct what you hear toward the prompt; if a word sounds wrong, write the wrong word.
+   Write spoken numbers as words, not digits. Leave out laughs, sighs and other wordless sounds.
+   Also check: right language, right character, lips in sync?
 6. The first 2 seconds and the last 2 seconds specifically (models often glitch there).
 Severity: "high" = a viewer would clearly notice and the clip should be regenerated; "medium" = noticeable but
 usable; "low" = minor. Do not invent defects: report only what you actually see or hear.
-Answer ONLY with JSON: {"verdict": "pass" | "fail", "defects": [{"start_s": number, "end_s": number,
+Answer ONLY with JSON: {"verdict": "pass" | "fail", "transcript": [{"start_s": number, "end_s": number,
+"speaker": string, "text": string}], "defects": [{"start_s": number, "end_s": number,
 "severity": "high" | "medium" | "low", "category": string, "description": string}], "summary": string}"""
 
 SEVERITIES = ("high", "medium", "low")
@@ -45,6 +51,13 @@ def _proxy(path, dest_dir):
         return path
 
 
+def _num(value, default=0.0):
+    try:
+        return round(float(value or 0), 2)
+    except (TypeError, ValueError):
+        return default
+
+
 def normalize(raw):
     """Model çıktısını tutarlı bir sözlüğe çevirir; karar, yüksek önemde kusur olup olmamasından türetilir."""
     defects = []
@@ -62,12 +75,60 @@ def normalize(raw):
                         "category": str(d.get("category") or "").strip(),
                         "description": str(d.get("description") or "").strip()})
     defects.sort(key=lambda d: (SEVERITIES.index(d["severity"]), d["start_s"]))
+    transcript = []
+    for t in (raw or {}).get("transcript") or []:
+        if isinstance(t, dict) and str(t.get("text") or "").strip():
+            transcript.append({"start_s": _num(t.get("start_s")), "end_s": _num(t.get("end_s")),
+                               "speaker": str(t.get("speaker") or "").strip(),
+                               "text": str(t["text"]).strip()})
     return {"verdict": "fail" if any(d["severity"] == "high" for d in defects) else "pass",
-            "defects": defects, "summary": str((raw or {}).get("summary") or "").strip()}
+            "transcript": transcript, "defects": defects, "summary": str((raw or {}).get("summary") or "").strip()}
+
+
+def dialogue_lines(prompt):
+    """Prompttaki <d> replikleri, [Turkish] gibi dil etiketi olmadan."""
+    lines = []
+    for m in re.findall(r"<d>(.*?)</d>", prompt or "", re.S):
+        line = re.sub(r"^\s*\[[^\]]+\]\s*", "", m).strip()
+        if line:
+            lines.append(line)
+    return lines
+
+
+def _words(text):
+    """Kelimeler, her biri (Türkçe küçük harf, genel küçük harf) çifti. Türkçe harfler korunur: "boş" ile "bos" farklı
+    sayılır, amaç da bu. Söylenişi değiştirmeyen yazım farkları sayılmaz: büyük/küçük harf (İ/i, I/ı), kesme işareti
+    (Paşa'nın/Paşanın), düzeltme işareti (Vâli/Vali)."""
+    text = unicodedata.normalize("NFC", text or "")
+    text = re.sub(r"(?<=\w)['’‘`](?=\w)", "", text).translate(str.maketrans("âîûÂÎÛ", "aiuAİU"))
+    return [(w.replace("İ", "i").replace("I", "ı").lower(), w.replace("İ", "i").casefold())
+            for w in re.findall(r"[^\W_]+", text)]
+
+
+def _same_words(a, b):
+    a, b = _words(a), _words(b)
+    return len(a) == len(b) and all(x[0] == y[0] or x[1] == y[1] for x, y in zip(a, b))
+
+
+def compare_transcript(prompt, transcript):
+    """Beklenen repliklerle duyulanları kelime kelime karşılaştırır; uyuşmazlık yüksek kusur."""
+    expected = dialogue_lines(prompt)
+    heard = [t["text"] for t in transcript or []]
+    if not expected and not heard:
+        return []
+    if expected and not heard:
+        return [{"start_s": 0, "end_s": 0, "severity": "high", "category": "speech",
+                 "description": "Replik duyulmadı ya da transkript boş. Beklenen: " + " / ".join(expected)}]
+    if _same_words(" ".join(expected), " ".join(heard)):
+        return []
+    start = transcript[0]["start_s"]
+    return [{"start_s": start, "end_s": start, "severity": "high", "category": "speech",
+             "description": "Replik uyuşmuyor. Beklenen: %s | Duyulan: %s"
+                            % (" / ".join(expected) or "(replik yok)", " / ".join(heard))}]
 
 
 def review_video(path, prompt, api_key, images=(), roles=None, models=None, log=None):
-    """Videoyu izletir. {'verdict', 'defects', 'summary', 'model'} ya da (hiçbir model yanıt vermezse) None döner."""
+    """Videoyu izletir. {'verdict', 'transcript', 'defects', 'summary', 'model'} ya da (hiçbir model yanıt vermezse) None döner."""
     from google.genai import types
     models = prompt_writer.available(models or config.REVIEW_MODELS)
     with tempfile.TemporaryDirectory(prefix="h3app_inceleme_") as tmp:
@@ -83,6 +144,9 @@ def review_video(path, prompt, api_key, images=(), roles=None, models=None, log=
             client = prompt_writer._client(api_key, TIMEOUT_MS)   # değişkende tutulmalı (bkz. prompt_writer)
             resp = client.models.generate_content(model=m, contents=parts, config=cfg)
             result = normalize(prompt_writer._parse_json(resp.text or ""))
+            result["defects"] += compare_transcript(prompt, result.get("transcript"))
+            result["defects"].sort(key=lambda d: (SEVERITIES.index(d["severity"]), d["start_s"]))
+            result["verdict"] = "fail" if any(d["severity"] == "high" for d in result["defects"]) else "pass"
             result["model"] = m
             return result
         except Exception as e:
@@ -120,9 +184,11 @@ def summary(result):
     if result is None:
         return "🔍 Otomatik izleme yapılamadı (Gemini yanıt vermedi); video yine de kaydedildi."
     model = result.get("model", "")
+    heard = " / ".join(t["text"] for t in result.get("transcript") or [])
+    heard = " Duyulan: " + heard if heard else ""
     if not result["defects"]:
-        return f"🔍 İzleme ({model}): kusur bulunmadı."
+        return f"🔍 İzleme ({model}): kusur bulunmadı." + heard
     items = [f"[{d['start_s']:.1f}–{d['end_s']:.1f} sn, {SEVERITY_TR[d['severity']]}] {d['description']}"
              for d in result["defects"][:4]]
     more = f" (+{len(result['defects']) - 4} kusur daha)" if len(result["defects"]) > 4 else ""
-    return f"🔍 İzleme ({model}): {len(result['defects'])} kusur — " + " · ".join(items) + more
+    return f"🔍 İzleme ({model}): {len(result['defects'])} kusur — " + " · ".join(items) + more + heard
