@@ -34,23 +34,33 @@ _SUBJ_RE = re.compile(r"<Subject (\d+)>")
 _LABEL_RE = re.compile(r"<(Subject|Picture|Video|Audio) (\d+)>")
 _ENTRY_RE = re.compile(r"^[ \t]*(?:[-*][ \t]+)?<(Subject|Picture|Video|Audio) (\d+)>", re.M)
 _D_RE = re.compile(r"<d>(.*?)</d>", re.S)
-_QUOTE_RE = re.compile(r'"[^"\n]{1,200}"')
+# Düz, kıvrık ve tek tırnak; tek tırnakta kesme işareti (Paşa'nın, officials' chairs) tırnak sayılmaz
+_QUOTE_RE = re.compile(r'"[^"\n]{1,600}"|“[^”\n]{1,600}”|‘[^’\n]{1,600}’(?!\w)|(?<!\w)\'[^\'\n]{1,200}\'(?!\w)')
 _AT_ABOUT_RE = re.compile(r"\bat about (\d+(?:\.\d+)?) seconds?", re.I)
 _VOICE_RE = re.compile(r"\b(voices?|voiced|tenor|baritone|bass|alto|soprano|timbre|pitch|pitched|rasp|raspy|gravelly|"
                        r"husky|breathy|hoarse|nasal|soft-spoken|shrill)\b", re.I)
-# Repliksiz ses: '(S1) laughs softly' gibi, fiil numaradan hemen sonra gelir
-_SOUND_RE = re.compile(r"\((S\d+(?:\s*,\s*S\d+)*)\)[^.;()]{0,60}?\b(?:laugh|chuckl|giggl|groan|sigh|sing|sang|hum|gasp|"
-                       r"yawn|shout|scream|cough|sob)\w*", re.I)
+# Repliksiz ses: '(S1) laughs softly' gibi, fiil numaradan hemen sonra gelir; '(S1) hears laughter' sayılmaz
+_SOUND_RE = re.compile(r"\((S\d+(?:\s*,\s*S\d+)*)\)(?:(?!\bhear|\blisten|\bwhile\b|\bas\b)[^.;()]){0,60}?\b(?:laugh|chuckle|giggle|groan|sigh|"
+                       r"sing|hum|gasp|yawn|shout|scream|cough|sob)(?:s|es|ed|ing)?\b", re.I)
 _SPEECH_KEYFRAME = ("For the target video, at 0.00 seconds", "How the reference pictures align with the target video")
-_LISTENER_RE = re.compile(r"\b(?:to|toward|towards|at|tells|asks|facing|beside|with|behind)\s+"
-                          r"(?:(?!and\b|then\b|while\b|as\b)[\w'’-]+\s+){0,5}(?:<Subject \d+>\s*)?$", re.I)
+_TARGET = r"(?:(?!and\b|then\b|while\b|as\b)[\w'’-]+\s+){0,5}(?:<Subject \d+>\s*)?$"
+_LISTENER_RE = re.compile(r"\b(?:to|toward|towards|at|facing|beside|with|behind)\s+" + _TARGET, re.I)
+# Kesin dinleyici: 'asks <Subject 1> (S1)', 'says softly to him (S2)'
+_ADDRESSED_RE = re.compile(r"\b(?:(?:asks?|tells?|answers?|warns?|address(?:es)?|reminds?|orders?|interrupts?)|"
+                           r"(?:says?|speaks?|whispers?|shouts?|repl(?:y|ies)|responds?|talks?|calls?|mutters?)\s+(?:\w+\s+){0,3}(?:to|at))\s+"
+                           + _TARGET, re.I)
 _LOCK_RE = re.compile(r"only <Subject \d+>[^.]*\bspeaks?\b|do(?:es)? not speak|"
                       r"\b(?:lips|mouths?)\b[^.]{0,60}\b(?:closed|not move|never mov\w+|together|still)\b|"
                       r"\bclosed (?:lips|mouths?)\b|\bclos\w+ (?:his|her|their|its) (?:lips|mouths?)\b", re.I)
 _ABSENT_RE = re.compile(r"\b(?:not visible|not in (?:the )?(?:frame|shot)|no longer (?:visible|in)|off-?screen|"
-                        r"out of (?:frame|sight)|has left|have left|is gone|absent)\b", re.I)
-_STYLE_RE = re.compile(r"^[^.]{0,120}\b(?:style|aesthetic|motion|movement|gesture|pose|expression|visual effect)\b", re.I)
-_ENV_RE = re.compile(r"scene anchor|environment|\bis the (?:[\w-]+ ){0,3}(?:place|room|setting|background|scene)\b", re.I)
+                        r"out of (?:frame|sight)|has left|have left|is gone|absent|missing from|nowhere)\b", re.I)
+_ENV_RE = re.compile(r"scene anchor|environment", re.I)
+_STYLE_NOUNS = {"style", "aesthetic", "motion", "movement", "gesture", "pose", "expression", "effect", "action", "look"}
+_ENV_NOUNS = {"place", "room", "setting", "background", "scene", "house", "chamber", "street", "shop", "bazaar", "kitchen",
+              "hall", "garden", "office", "interior", "exterior", "landscape", "city", "village", "library", "cafe", "café"}
+_ELSEWHERE_RE = re.compile(r"\b(?:outside|outdoors|exterior|elsewhere|street|another (?:room|place|location|building))\b", re.I)
+_SOURCE_RE = re.compile(r"<(?:Picture|Video|Audio) \d+>|\breference (?:image|picture|photo|video)|"
+                        r"\b(?:first|second|third|\w+th|last|uploaded|attached) (?:image|picture|photo)\b", re.I)
 _PROP_RE = re.compile(r"prop reference", re.I)
 _MALE = re.compile(r"\b(?:man|boy|he|his|gentleman|father|grandfather)\b", re.I)
 _FEMALE = re.compile(r"\b(?:woman|girl|she|her|lady|mother|grandmother)\b", re.I)
@@ -98,10 +108,10 @@ def _shots(desc):
     text, marks, expected = _mask(desc), [], 1
     for m in _SHOT_RE.finditer(text):
         n, before = int(m.group(1)), text[:m.start()].rstrip()
-        at_start = not before or "\n" in text[len(before):m.start()] or before[-1] in ".!?>\"”:"
+        at_start = not before or "\n" in text[len(before):m.start()] or before[-1] in ".!?>\"”:;"
         stamped = bool(_ANY_TS_RE.match(text, m.end()))
-        opens = bool(re.match(r"\s*[A-Z<]", text[m.end():]))
-        if (n == 1 and expected == 1) or (stamped and at_start and (n >= expected or n > 1)) \
+        opens = bool(re.match(r"\s*(?:[A-Z<]|(?:the (?:camera|shot|scene|view)|an?)\b)", text[m.end():]))
+        if (n == 1 and expected == 1) or (stamped and n > 1 and (at_start or n >= expected)) \
                 or (n == expected and at_start and opens):
             marks.append((n, m.start(), m.end()))
             expected = n + 1
@@ -129,14 +139,23 @@ def _pictures(text):
     return frozenset(re.findall(r"<(?:Picture|Video) \d+>", text))
 
 
+def _head(text):
+    """Tanımın baş adı: 'the young woman with ...' → 'woman', 'the watercolour style of ...' → 'style'."""
+    text = re.sub(r"^\W*<Subject \d+>\s*(?:\([^)]*\))?\s*(?::|is|are|denotes|represents|refers to)?\s*", "", text)
+    phrase = re.split(r"[,.;:(<]|\b(?:of|in|from|with|whose|who|that|as|at|on|shown|taken|seen)\b", text, maxsplit=1)[0]
+    words = re.findall(r"[^\W\d_]+", phrase.lower())
+    return words[-1] if words else ""
+
+
 def _kind(text):
+    head = _head(text)
     if _PROP_RE.search(text):
         return "prop"
-    if _ENV_RE.search(text):
+    if "identity anchor" in text.lower():
+        return "char"
+    if _ENV_RE.search(text) or head in _ENV_NOUNS:
         return "env"
-    if "identity anchor" not in text.lower() and _STYLE_RE.search(re.sub(r"^\W*<Subject \d+>", "", text).split(",")[0]):
-        return "style"
-    return "char"
+    return "style" if head in _STYLE_NOUNS else "char"
 
 
 def _gender(text):
@@ -194,14 +213,21 @@ def _check_shots(shots, seconds, errors, warnings):
 
 
 def _speaker_of(before):
-    """Replikten önceki metinden konuşanın numaraları; 'to <Subject 2> (S2)' gibi dinleyiciler atlanır."""
+    """Replikten önceki metinden konuşanın numaraları; numara yalnızca dinleyiciye ya da başka bir özneye aitse []."""
     sentence = re.split(r"(?<=[.!?])\s+", before.rstrip())[-1]
-    for scope in (sentence, before):
-        ids = list(_SPK_RE.finditer(scope))
-        talk = [m for m in ids if not _LISTENER_RE.search(scope[:m.start()])]
-        if ids:
-            return [int(x) for x in re.findall(r"\d+", (talk or ids)[-1].group(1))]
-    return []
+    ids = list(_SPK_RE.finditer(sentence))
+    if ids:
+        ids = [m for m in ids if not _ADDRESSED_RE.search(sentence[:m.start()])]
+        talk = [m for m in ids if not _LISTENER_RE.search(sentence[:m.start()])]
+        chosen = (talk or ids)[-1] if ids else None
+    else:
+        ids = list(_SPK_RE.finditer(before))
+        chosen = ids[-1] if ids else None
+        owner = re.search(r"<Subject (\d+)>\s*$", before[:chosen.start()]) if chosen else None
+        named = set(_SUBJ_RE.findall(sentence))
+        if owner and named and owner.group(1) not in named:
+            chosen = None       # '<Subject 1> (S1) sits. <Subject 2> asks: ...' → S1 konuşmuyor
+    return [int(x) for x in re.findall(r"\d+", chosen.group(1))] if chosen else []
 
 
 def _check_dialogue(desc, shots, starts, seconds, errors, warnings):
@@ -210,17 +236,21 @@ def _check_dialogue(desc, shots, starts, seconds, errors, warnings):
         errors.append("<d> ve </d> sayısı eşit değil.")
     vocal, last_end, voiced = set(), 0, {}
 
-    def heard(ids):
+    def heard(ids, end):
+        """Atlanan numara daha önce hiç geçmiyorsa kesin hata; geçiyor ama ses çıkardığı anlaşılamıyorsa uyarı."""
+        seen = {int(x) for g in _SPK_RE.findall(masked[:end]) for x in re.findall(r"\d+", g)}
         for k in sorted(ids):
             skipped = [j for j in range(1, k) if j not in vocal]
             if k not in vocal and skipped:
-                errors.append(f"Konuşmacı numarası konuşma sırasına göre verilmeli: S{skipped[0]} konuşmadan S{k} konuşuyor.")
+                sure = [j for j in skipped if j not in seen]
+                (errors if sure else warnings).append(
+                    f"Konuşmacı numarası konuşma sırasına göre verilmeli: S{(sure or skipped)[0]} konuşmadan S{k} konuşuyor.")
             vocal.add(k)
 
-    def note_sounds(chunk):
+    def note_sounds(start, end):
         """Repliksiz ses olayları da (gülme, inleme...) numara sırasına girer."""
-        for g in _SOUND_RE.findall(chunk):
-            heard(int(x) for x in re.findall(r"\d+", g))
+        for g in _SOUND_RE.finditer(masked, start, end):
+            heard([int(x) for x in re.findall(r"\d+", g.group(1))], g.end())
 
     for m in _D_RE.finditer(desc):
         line = m.group(1).strip()
@@ -232,18 +262,18 @@ def _check_dialogue(desc, shots, starts, seconds, errors, warnings):
             errors.append("Boş <d> bloğu var.")
         before = masked[last_end:m.start()]
         cut = max(before.rfind(". "), before.rfind(".\n"), before.rfind("! "), before.rfind("? "))
-        note_sounds(before[:cut + 1] if cut >= 0 else "")
+        note_sounds(last_end, m.start())
         sentence = before[cut + 1:] if cut >= 0 else before
         # ref-en.txt 5.4: söz doğrudan <Audio N> kaydından geliyorsa ayrıca konuşmacı numarası verilmez
         ids = [] if re.search(r"<Audio \d+>", sentence) and not _SPK_RE.search(sentence) else _speaker_of(before)
         if not ids and not re.search(r"<Audio \d+>", sentence):
             errors.append(f"Repliğin konuşmacısı (Sx) yazılmamış: \"{short}\"")
-        heard(ids)
+        heard(ids, m.start())
         for k in ids:
             if k not in voiced:
                 voiced[k] = bool(_VOICE_RE.search(before[-500:] + masked[m.end():m.end() + 120]))
         last_end = m.end()
-    note_sounds(masked[last_end:])
+    note_sounds(last_end, len(masked))
     silent = sorted({int(x) for g in _SPK_RE.findall(masked) for x in re.findall(r"\d+", g)} - vocal)
     if silent:
         warnings.append("Hiç ses çıkarmayan karaktere konuşmacı numarası verilmez: " + ", ".join(f"S{k}" for k in silent) + ".")
@@ -309,8 +339,16 @@ def _check_reference(sec, shots, errors, warnings):
             if k == "Subject" or (k, n) not in cited:
                 errors.append(f"<{k} {n}> kullanılmış ama subject_definitions içinde tanımlı değil.")
     for n, text in defs.items():
-        if not re.search(r"<(?:Picture|Video|Audio) \d+>", text):
+        if not _SOURCE_RE.search(text):
             errors.append(f"<Subject {n}> bir referans görsele dayanmıyor; etiketi kaldırıp kişiyi/nesneyi düz metinle tarif et.")
+        elif not _LABEL_RE.search(re.sub(r"<Subject \d+>", "", text)):
+            warnings.append(f"<Subject {n}> tanımında kaynak görseli etiketiyle yaz (ör. <Picture {n}>).")
+        # Tanımdaki numara açıklamadakiyle çelişmesin (önceki bloktan kopyalanmış olabilir)
+        own = {x for m in _SPK_RE.finditer(text) if not re.search(rf"<Subject (?!{n}>)\d+>\s*$", text[:m.start()])
+               for x in re.findall(r"S\d+", m.group(1))}
+        spoken = {x for g in re.findall(rf"<Subject {n}>\s*\(([^)]*)\)", masked) for x in re.findall(r"S\d+", g)}
+        if own and spoken and not own & spoken:
+            errors.append(f"<Subject {n}> tanımda {'/'.join(sorted(own))}, açıklamada {'/'.join(sorted(spoken))} numarasıyla geçiyor.")
     entries = {}
     for k, n, text in _entries(ret):
         entries.setdefault((k, n), re.sub(r"^\W*<\w+ \d+>", "", text))
@@ -394,6 +432,10 @@ def audit(prompt, seconds=None, n_images=None):
         warnings.append("overall_soundscape konuşmayı anlatıyor; bu bilgi ana açıklamada olmalı.")
     if len(re.findall(r"[.!?](?:\s|$)", ses)) > 4:
         warnings.append("overall_soundscape 1-4 cümle olmalı.")
+    if re.fullmatch(r"N/?A\.?", ses, re.I):
+        warnings.append("overall_soundscape yalnızca tam sessizlik istendiğinde N/A olur; ortam seslerini yaz.")
+    if len(re.findall(r"[.!?](?:\s|$)", sec.get("non_diegetic_music:", ""))) > 3:
+        warnings.append("non_diegetic_music 1-3 cümle olmalı.")
     if ref:
         _check_reference(sec, shots, errors, warnings)
     return {"errors": list(dict.fromkeys(errors)), "warnings": list(dict.fromkeys(warnings))}
@@ -416,22 +458,34 @@ def _subjects(prompt):
             for n, t in _definitions(sec.get("subject_definitions:")).items() if _pictures(t)]
 
 
+def _fits(a, b):
+    return bool(a["pics"] & b["pics"] and a["kind"] == b["kind"]
+                and not (a["gender"] and b["gender"] and a["gender"] != b["gender"]))
+
+
+def _likeness(a, b):
+    wa, wb = ({w for w in re.findall(r"\w+", _LABEL_RE.sub("", x["text"]).lower()) if len(w) > 2} for x in (a, b))
+    return len(wa & wb) / max(1, len(wa | wb))
+
+
 def _pair(cur, known):
     """cur öznelerini known içindeki aynı kişi/mekân/nesne ile eşler: {cur no: known kaydı}. Aynı görselden birden
-    çok özne çıkabilir, bir özne birden çok görselden gelebilir; emin olunamayan eşleşme yapılmaz."""
-    def fits(a, b):
-        return (a["pics"] & b["pics"] and a["kind"] == b["kind"]
-                and not (a["gender"] and b["gender"] and a["gender"] != b["gender"]))
-    out = {}
+    çok benzer özne çıkıyorsa numaraya güvenilmez (bloklar arasında yer değişebilir), tanımın sözleri karşılaştırılır;
+    belirgin bir kazanan yoksa eşleşme yapılmaz ve `unmatched` ile bildirilir."""
+    out, taken = {}, set()
     for a in cur:
-        cands = [b for b in known if fits(a, b)]
-        rivals = [c for c in cur if any(fits(c, b) for b in cands)]
+        cands = [b for b in known if _fits(a, b)]
+        rivals = [c for c in cur if any(_fits(c, b) for b in cands)]
         if len(cands) == 1 and len(rivals) == 1:
-            out[a["n"]] = cands[0]
+            best = cands[0]
         else:
-            same = [b for b in cands if b["n"] == a["n"]]
-            if same:
-                out[a["n"]] = same[0]
+            score = sorted(((_likeness(a, b), i) for i, b in enumerate(cands)), reverse=True)
+            if not score or score[0][0] < 0.5 or (len(score) > 1 and score[0][0] - score[1][0] < 0.15):
+                continue
+            best = cands[score[0][1]]
+        if best["id"] not in taken:
+            out[a["n"]] = best
+            taken.add(best["id"])
     return out
 
 
@@ -439,13 +493,18 @@ def unmatched(prompt, known):
     """Önceki bloklardaki bir özneyle aynı görselden gelen ama hangisi olduğu kesin anlaşılamayan özne numaraları."""
     cur = _subjects(prompt)
     pairs = _pair(cur, known)
-    return [a["n"] for a in cur if a["n"] not in pairs
-            and any(a["pics"] & b["pics"] and a["kind"] == b["kind"] for b in known)]
+    return [a["n"] for a in cur if a["n"] not in pairs and any(_fits(a, b) for b in known)]
+
+
+def _no_speaker(text):
+    """Tanımdan (Sx) çıkarılır: numara her blokta konuşma sırasına göre yeniden verilir."""
+    text = re.sub(r"(?:,?\s*\b(?:speaker|voiced as|speaks as|speaking as))?\s*" + _SPK_RE.pattern, "", text)
+    return re.sub(r"[ \t]+([,.;:])", r"\1", text)
 
 
 def known_definitions(locked):
-    """Sonraki blok yazılırken Gemini'ye verilecek, kilitlenmiş tanımlar."""
-    return "\n".join(b["text"] for b in locked)
+    """Sonraki blok yazılırken Gemini'ye verilecek, kilitlenmiş tanımlar (konuşmacı numarası olmadan)."""
+    return "\n".join(_no_speaker(b["text"]) for b in locked)
 
 
 def _bare(text, numbers):
@@ -467,9 +526,11 @@ def audit_blocks(blocks, only=None):
         for a in cur:
             bare = _bare(a["text"], ids)
             ref = pairs.get(a["n"])
+            entry = {**a, "id": ids[a["n"]], "bare": bare, "name": name, "block": b["block"]}
             if ref is None:
-                if not a["changed"]:
-                    known.append({**a, "id": ids[a["n"]], "bare": bare, "name": name, "block": b["block"]})
+                known.append(entry)
+            elif ref["changed"] and not a["changed"]:
+                known[[k["id"] for k in known].index(ref["id"])] = entry      # asıl görünüm ilk kez burada
             elif not a["changed"] and ref["bare"] != bare and only in (None, b["block"], ref["block"]):
                 errors.append(f"{name}: <Subject {a['n']}> ({', '.join(sorted(a['pics']))}) tanımı {ref['name']} ile aynı değil. "
                               "Aynı yapın ya da görünüm bilerek değiştiyse retention satırını 'partially_preserved' yazın.")
@@ -483,14 +544,18 @@ def lock_definitions(prompt, locked):
     cur = _subjects(prompt)
     pairs = _pair(cur, locked)
     back = {ref["id"]: n for n, ref in pairs.items()}       # ortak kimlik → bu bloktaki numara
-    ids = {a["n"]: pairs[a["n"]]["id"] if a["n"] in pairs else f"{len(locked)}.{a['n']}" for a in cur}
+    ids = {a["n"]: pairs[a["n"]]["id"] if a["n"] in pairs else f"y{len(locked)}.{a['n']}" for a in cur}
     changed = []
     for a in cur:
         ref = pairs.get(a["n"])
+        entry = {**a, "id": ids[a["n"]], "numbers": ids, "bare": _bare(a["text"], ids)}
+        if ref is None:
+            locked.append(entry)        # ilk görünümü bilerek değişmiş olsa da tanımı sonraki bloklara taşınır
+            continue
         if a["changed"]:
             continue
-        if ref is None:
-            locked.append({**a, "id": ids[a["n"]], "numbers": ids, "bare": _bare(a["text"], ids)})
+        if ref["changed"]:
+            locked[[k["id"] for k in locked].index(ref["id"])] = entry
             continue
         refs = {int(x) for x in _SUBJ_RE.findall(ref["text"])}
         if ref["bare"] == _bare(a["text"], ids) or any(ref["numbers"].get(x) not in back for x in refs):
@@ -500,11 +565,15 @@ def lock_definitions(prompt, locked):
         if own and _SPK_RE.search(new):
             new = _SPK_RE.sub(own.group(0), new, count=1)
         elif not own:
-            new = _SPK_RE.sub("", new)
+            new = _no_speaker(new)
         new = re.sub(r"[ \t]{2,}", " ", re.sub(r"[ \t]+([,.;:])", r"\1", new))
         prompt = prompt.replace(a["text"], new, 1)
         changed.append(a["n"])
     return prompt, changed
+
+
+def _order_wrong(prompt):
+    return any(e.startswith("Konuşmacı numarası") for e in audit(prompt)["errors"])
 
 
 def autofix(prompt):
@@ -520,7 +589,7 @@ def autofix(prompt):
         rest = new[ts.end():]
         new = new[:m.end()] + " " + rest[:1].upper() + rest[1:]
         prompt = prompt.replace(desc, new, 1)
-    if any(e.startswith("Konuşmacı numarası") for e in audit(prompt)["errors"]):
+    if _order_wrong(prompt):
         masked, order, last = _mask(new), [], 0
         for d in _D_RE.finditer(new):
             chunk = masked[last:d.start()]
@@ -533,16 +602,20 @@ def autofix(prompt):
             return _SPK_RE.sub(lambda g: "(" + re.sub(r"\d+", lambda d: str(renum.get(int(d[0]), int(d[0]))), g[1]) + ")", t)
         # Tüm bölümlerde birlikte değişir ki kişi-numara bağı kopmasın; replik ve ekran yazısı aynen kalır
         fixed = _outside_quotes(prompt, swap)
-        if not any(e.startswith("Konuşmacı numarası") for e in audit(fixed)["errors"]):
+        if not _order_wrong(fixed):
             prompt = fixed
     sec = sections(prompt)
     ret = sec.get("retention_analysis:")
     if ret:
         shots, defs = _shots(sec[name]), _definitions(sec.get("subject_definitions:"))
 
+        rooms = [n for n, t in defs.items() if _kind(t) == "env"]
+
         def add(mm):
             n = int(mm.group(2))
-            where = [k for k, _ in shots] if _kind(defs.get(n, "")) == "env" else _visible_in(n, shots)
+            where = _visible_in(n, shots)
+            if rooms == [n] and where:      # tek mekân: başka yere geçilmeyen etiketsiz çekimler de oradadır
+                where = [k for k, body in shots if k in where or not _ELSEWHERE_RE.search(_mask(body))]
             return f"{mm.group(1)} (appears in {', '.join(f'[Shot {k}]' for k in where)}):" if where else mm.group(0)
         prompt = prompt.replace(ret, re.sub(r"^([ \t]*(?:[-*][ \t]+)?<Subject (\d+)>)[ \t]*:", add, ret, flags=re.M), 1)
     return prompt

@@ -73,7 +73,10 @@ def test_good_prompts_are_clean():
     ("[Shot 1], [Shot 2]): fully_preserved - his", "[Shot 1], [Shot 5]): fully_preserved - his", "olmayan bir çekime"),
     ("fully_preserved - his", "kept - his", "geçerli işaret yok"),
     ("[Shot 1] A static", "A static", "[Shot"),
-    ("<Subject 2> (S1) asks", "<Subject 1> (S1) listens. <Subject 2> (S2) asks", "S1 konuşmadan S2"),
+    ("<Subject 2> (S1) asks in a soft, clear voice:", "<Subject 2> asks <Subject 1> (S1):", "konuşmacısı (Sx)"),
+    ("<Subject 2> (S1) asks", "<Subject 1> (S1) sits still. <Subject 2> asks", "konuşmacısı (Sx)"),
+    ("with a mustard cardigan.", "with a mustard cardigan, speaker (S2).", "tanımda S2, açıklamada S1"),
+    ("[Shot 2] At 00:06.000, the", "[Shot 2] the", "[Shot 2] kesme zamanı eksik"),
 ])
 def test_rule_violations_are_errors(old, new, expected):
     assert old in GOOD
@@ -322,7 +325,8 @@ def test_blocks_get_earlier_definitions_and_unsure_subjects_are_reported(monkeyp
     img = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "referans.png")
     twins = GOOD.replace("<Picture 2>", "<Picture 1>").replace("the old man", "the person").replace("the young woman", "the person")
     # İkinci blokta aynı görselden, numarası tutmayan bir kişi: tahmin edilmez, bildirilir
-    lone = twins.replace("<Subject 2>", "<Subject 9>").replace("<Subject 1>", "<Subject 8>")
+    lone = (twins.replace("<Subject 2>", "<Subject 9>").replace("<Subject 1>", "<Subject 8>")
+            .replace(", with a white moustache and a grey cap", "").replace(", with a mustard cardigan", ""))
     fake = install(monkeypatch, [twins, lone], tmp_path)
     plan = {"world_anchor": "x", "shots": [{"block": b, "shot": 1, "duration": 10, "action": "x"} for b in (1, 2)]}
     monkeypatch.setattr(prompt_writer, "check", lambda *a, **k: [])
@@ -331,3 +335,66 @@ def test_blocks_get_earlier_definitions_and_unsure_subjects_are_reported(monkeyp
     assert "Definitions already used" in fake.calls[1][1] and "with a mustard cardigan" in fake.calls[1][1]
     assert any("belirsiz" in p and "<Subject 8>" in p and "<Subject 9>" in p for p in out[1]["problems"])
     assert not any("belirsiz" in p for p in out[0]["problems"])
+
+
+# --- İkinci denetimin bulguları --------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("old,new", [
+    ("<Subject 2> (S1) asks in", "<Subject 2> (S1) answers him (S2) in"),
+    ("<Subject 2> (S1) asks in", "<Subject 2> (S1) whispers softly to <Subject 1> (S2) in"),
+    ("[Shot 2] At 00:06.000, the", "; [Shot 2] At 00:06.000, the"),
+    ("the young woman in <Picture 2>", "the young woman from the second reference image"),
+    ("the young woman in <Picture 2>", "the young woman with a determined expression in <Picture 2>"),
+])
+def test_valid_variations_do_not_block(old, new):
+    assert old in GOOD and errs(GOOD.replace(old, new)) == []
+
+
+def test_laughter_counts_only_for_the_one_who_laughs():
+    p = GOOD.replace("<Subject 2> (S1) asks", "<Subject 1> (S1) laughs softly while <Subject 2> (S2) asks").replace(
+        "<Subject 1> (S2) answers", "<Subject 1> (S1) answers")
+    assert errs(p) == [] and not any("sırasına" in w for w in warns(p))
+    q = p.replace("(S1) laughs softly while", "(S1) hears laughter while")
+    assert errs(q) == [] and any("S1 konuşmadan S2" in w for w in warns(q))     # emin olunamaz: uyarı, durdurmaz
+
+
+@pytest.mark.parametrize("sign", ["'(S9) KAPISI'", "“(S9) KAPISI”", "‘(S9) KAPISI’", '"(S9) KAPISI ' + "uzun yazı " * 30 + '"'])
+def test_autofix_keeps_every_kind_of_quoted_text(sign):
+    p = GOOD.replace("(S2)", "(S9)").replace("(S1)", "(S4)").replace("A static medium", f"The officials' door reads {sign}. A static medium")
+    out = prompt_audit.autofix(p)
+    assert sign in out and "<Subject 1> (S2) answers" in out
+
+
+def test_autofix_scene_and_absence_placement():
+    p = GOOD.replace("<Subject 3> (appears in [Shot 1], [Shot 2]):", "<Subject 3>:").replace("<Subject 2> (appears in [Shot 1]):", "<Subject 2>:")
+    away = p.replace("cuts to <Subject 1> in <Subject 3>.", "cuts to <Subject 1> on a busy street. <Subject 2> is missing from the scene.")
+    out = prompt_audit.autofix(away)
+    assert "<Subject 3> (appears in [Shot 1]):" in out and "<Subject 2> (appears in [Shot 1]):" in out
+    assert "<Subject 3> (appears in [Shot 1], [Shot 2]):" in prompt_audit.autofix(p.replace("<Subject 1> in <Subject 3>. ", "<Subject 1>. "))
+
+
+def _brothers(a, b):
+    return (f"subject_definitions:\n<Subject 1> is {a} in <Picture 1>.\n<Subject 2> is {b} in <Picture 1>.\n\nsummary:\nx\n\n"
+            "retention_analysis:\n<Subject 1> (appears in [Shot 1]): fully_preserved - x\n<Subject 2> (appears in [Shot 1]): fully_preserved - x")
+
+
+def test_same_picture_brothers_are_matched_by_description_not_number():
+    tall, short = "the tall brother with a black beard and blue shirt", "the short brother with round glasses and green jacket"
+    locked = _seed(_brothers(tall, short))
+    swapped = _brothers(short, tall)
+    assert prompt_audit.lock_definitions(swapped, locked) == (swapped, []) and prompt_audit.unmatched(swapped, locked) == []
+    vague = _brothers("a brother", "another brother")
+    assert prompt_audit.lock_definitions(vague, _seed(_brothers(tall, short)))[1] == []
+    assert prompt_audit.unmatched(vague, _seed(_brothers(tall, short))) == [1, 2]
+
+
+def test_known_definitions_carry_no_speaker_numbers_and_include_changed_first_look():
+    p = GOOD.replace("with a mustard cardigan.", "with a mustard cardigan, speaker (S1).").replace(
+        "<Subject 1> (appears in [Shot 1], [Shot 2]): fully", "<Subject 1> (appears in [Shot 1], [Shot 2]): partially")
+    known = prompt_audit.known_definitions(_seed(p))
+    assert "(S" not in known and "with a mustard cardigan." in known and "a white moustache" in known
+
+
+def test_sound_sections_follow_guide_length():
+    assert any("N/A" in w for w in warns(GOOD.replace("Quiet room tone and a soft clink of glass.", "N/A")))
+    assert any("1-3 cümle" in w for w in warns(GOOD.replace("non_diegetic_music:\nN/A", "non_diegetic_music:\nA. B. C. D.")))
