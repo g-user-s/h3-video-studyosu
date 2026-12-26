@@ -110,9 +110,10 @@ DEFAULT_STYLE = "real"
 # Ses seviyesi standardı (EBU R128 loudnorm hedefi)
 TARGET_LUFS = -16.0
 
-# Prompt yazımı için model zinciri (kullanıcının sırası, 16.11.2026): önce varsayılan, yanıt gelmezse yedekler sırayla.
+# Prompt yazımı için model zinciri (kullanıcının sırası, 16.11.2026; 26.12.2026'da Helium başa alındı
+# ve Hydrogen zincirden çıkarıldı): önce varsayılan, yanıt gelmezse yedekler sırayla.
 # Arayüzde başka bir model seçilirse o önce denenir, ardından bu zincir. Gemma sistem talimatını mesajın başında alır.
-GEMINI_MODEL = "gemini-4-hydrogen"
+GEMINI_MODEL = "gemini-helium"
 GEMINI_FALLBACK_MODELS = ("gemini-3.8-flash", "gemini-3.5-flash-lite", "gemma-4-31b-it")
 # Her model ilk metin parçasını bu kadar saniyede göndermezse ya da yoğunsa (503/429) sıradakine geçilir
 FIRST_CHUNK_SECONDS = 10
