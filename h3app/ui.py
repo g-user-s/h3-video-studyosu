@@ -285,12 +285,35 @@ def _save_feedback(entries, say):
         return []
 
 
-def show_feedback():
-    """Tüm oturumların izleme özeti (Drive bağlıysa oradaki geçmişle birlikte)."""
+def show_feedback(video=None):
+    """Tüm oturumların izleme özeti (Drive bağlıysa oradaki geçmişle birlikte) ve işaretlenebilir videolar:
+    (rapor, video listesi, seçili videonun kelimeleri)."""
     try:
-        return feedback.report(feedback.load(config.OUTPUT_DIR, _state.get("drive_dir")))
+        rows = feedback.load(config.OUTPUT_DIR, _state.get("drive_dir"))
+        videos = feedback.markable(rows)
+        names = [v for _, v in videos]
+        video = video if video in names else (names[0] if names else None)
+        return feedback.report(rows), gr.update(choices=videos, value=video), pick_feedback(video)
     except Exception as e:
-        return f"⚠️ Geri bildirim okunamadı: {e}"
+        return f"⚠️ Geri bildirim okunamadı: {e}", gr.update(), gr.update()
+
+
+def pick_feedback(video):
+    """Seçilen videonun yanlış kelimeleri; henüz işaretlenmemiş olanlar seçili gelir."""
+    e = next((x for x in feedback.load(config.OUTPUT_DIR, _state.get("drive_dir")) if x["video"] == video), None)
+    choices = feedback.items(e) if e else []
+    return gr.update(choices=choices, value=[k for label, k in choices if not label.endswith("]")])
+
+
+def mark_feedback(video, keys, value):
+    """Seçilen kelimeleri işaretler, kaydeder ve özeti yeniler."""
+    if not video or not keys:
+        return "⚠️ Önce bir video ve en az bir kelime seçin.", gr.update(), gr.update()
+    try:
+        _sync_to_drive(feedback.mark(video, keys, value, config.OUTPUT_DIR, _state.get("drive_dir")))
+    except Exception as e:
+        return f"⚠️ İşaret kaydedilemedi: {e}", gr.update(), gr.update()
+    return show_feedback(video)
 
 
 def _audit_gate(blocks, n_images, say, others=()):
@@ -1459,8 +1482,20 @@ def build():
 
         with gr.Accordion("📝 İzleme Geri Bildirimi (hangi kelimeler yanlış çıktı?)", open=False):
             fb_btn = gr.Button("Özeti göster / yenile", elem_id="geri-bildirim")
+            gr.Markdown("Gemini de yanlış duyabilir. Videoyu dinleyin, sonra farkları işaretleyin.")
+            fb_video = gr.Dropdown(choices=[], label="Video (✔ = işaretlendi)", interactive=True, elem_id="gb-video")
+            fb_words = gr.CheckboxGroup(choices=[], label="Farklar (beklenen → duyulan)", interactive=True, elem_id="gb-kelime")
+            with gr.Row():
+                fb_false = gr.Button("👂 Gemini yanlış duymuş", elem_id="gb-yanlis-alarm")
+                fb_real = gr.Button("❌ Gerçekten yanlış söylenmiş", elem_id="gb-gercek")
+                fb_clear = gr.Button("↩️ İşareti kaldır", elem_id="gb-kaldir")
             fb_view = gr.Markdown()
-            fb_btn.click(show_feedback, None, fb_view)
+            fb_out = [fb_view, fb_video, fb_words]
+            fb_btn.click(show_feedback, fb_video, fb_out)
+            fb_video.input(pick_feedback, fb_video, fb_words)
+            fb_false.click(lambda v, k: mark_feedback(v, k, feedback.FALSE_ALARM), [fb_video, fb_words], fb_out)
+            fb_real.click(lambda v, k: mark_feedback(v, k, feedback.REAL), [fb_video, fb_words], fb_out)
+            fb_clear.click(lambda v, k: mark_feedback(v, k, None), [fb_video, fb_words], fb_out)
 
         with gr.Accordion("🎬 Uzun Video · Çok Çekimli Kurgu (15–60 sn)", open=False):
             gr.Markdown(

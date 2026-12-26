@@ -61,10 +61,10 @@ def test_history_survives_new_sessions_and_bad_lines(tmp_path):
 def test_report_counts_words_across_videos():
     rows = [make("a.mp4", BAD, feedback.REGENERATED), make("b.mp4", GOOD, feedback.ACCEPTED, chosen=True),
             make("c.mp4", None, feedback.UNWATCHED)]
-    assert [(w, n, t) for w, n, t, _ in feedback.word_stats(rows)] == [("bir", 1, 2), ("boş", 1, 4)]
+    assert [(w, n, t) for w, n, t, _, _ in feedback.word_stats(rows)] == [("bir", 1, 2), ("boş", 1, 4)]
     text = feedback.report(rows)
     assert "2 video izlendi · 1 kusursuz · 1 kez yeniden üretildi · 1 video izlenemedi" in text
-    assert "| boş | 1 / 4 | bos |" in text and "| b.mp4 ⭐ | kabul edildi | – | – |" in text
+    assert "| boş | 1 / 4 | bos | – |" in text and "| b.mp4 ⭐ | kabul edildi | – | – |" in text
     assert "| a.mp4 | yeniden üretildi | bir → ismin, boş → bos | – |" in text
     silent = make("d.mp4", res(), feedback.GAVE_UP)
     assert "replik duyulmadı" in feedback.report([silent]) and "Henüz" in feedback.report([])
@@ -84,10 +84,55 @@ def test_generation_records_every_candidate_and_never_stops_on_write_error(monke
             (22, feedback.REGENERATED, False), (1022, feedback.ACCEPTED, True)]
         assert (drive / feedback.LOG_NAME).read_text("utf-8").count("\n") == 2 and (drive / feedback.REPORT_NAME).exists()
         assert sum(f.endswith(feedback.REPORT_NAME) for f in files) == 1
-        assert "| boş |" in ui.show_feedback()
+        assert "| boş |" in ui.show_feedback()[0]
         ui, _ = _ui(monkeypatch, tmp_path, [GOOD])
         monkeypatch.setattr(ui.feedback, "save", lambda *a, **k: 1 / 0)
         log = list(ui.generate(*args))[-1][0]
         assert "Geri bildirim kaydedilemedi" in log and "Tamamlandı" in log
     finally:
         ui._state["drive_dir"] = None
+
+
+def test_marks_separate_false_alarms_and_survive_resave(tmp_path):
+    out, drive = str(tmp_path / "out"), str(tmp_path / "drive")
+    os.makedirs(drive)
+    silent = feedback.entry("s.mp4", "2026-12-25", "H3", 1, 1, PROMPT, res(), feedback.REGENERATED)
+    feedback.save([make("a.mp4", BAD, feedback.REGENERATED), make("b.mp4", GOOD, feedback.ACCEPTED), silent], out)
+    assert [v for _, v in feedback.markable(feedback.load(out))] == ["a.mp4", "s.mp4"]
+
+    feedback.mark("a.mp4", ["1"], feedback.FALSE_ALARM, out)
+    rows = feedback.load(out)
+    assert [(w, n, t, al) for w, n, t, _, al in feedback.word_stats(rows)] == [("bir", 1, 2, 0), ("boş", 0, 4, 1)]
+    assert not feedback.needless(rows[1])                      # 'bir' hâlâ işaretsiz
+    feedback.mark("a.mp4", ["0"], feedback.FALSE_ALARM, out)
+    feedback.mark("s.mp4", [feedback.SILENT], feedback.REAL, out)
+    feedback.save([make("a.mp4", BAD, feedback.REGENERATED, chosen=True)], out)     # üretim aynı kaydı yeniden yazar
+    rows = feedback.load(out)
+    text = feedback.report(rows)
+    assert "3 farkın 2 tanesinde Gemini yanlış duymuş, 1 tanesi gerçek hata" in text and "yeniden üretim: 1." in text
+    assert "(gereksiz yeniden üretim)" in text and [label[0] for label, _ in feedback.markable(rows)] == ["✔", "✔"]
+
+    feedback.mark("a.mp4", ["0", "1"], None, out)
+    assert not feedback.needless(next(e for e in feedback.load(out) if e["video"] == "a.mp4"))
+
+
+def test_other_high_defect_means_regeneration_was_needed():
+    e = make("a.mp4", BAD, feedback.REGENERATED)
+    e["yanlis_kelimeler"] = [{**w, "isaret": feedback.FALSE_ALARM} for w in e["yanlis_kelimeler"]]
+    assert feedback.needless(e)
+    e["kusurlar"].append({"start_s": 0, "end_s": 1, "severity": "high", "category": "anatomy", "description": "Extra hand"})
+    assert not feedback.needless(e)
+
+
+def test_marking_from_the_interface(monkeypatch, tmp_path):
+    ui, _ = _ui(monkeypatch, tmp_path, [GOOD])
+    drive = tmp_path / "drive"
+    monkeypatch.setitem(ui._state, "drive_dir", str(drive))
+    ui._save_feedback([make("a.mp4", BAD, feedback.REGENERATED)], print)
+    _, video, words = ui.show_feedback()
+    assert video["value"] == "a.mp4" and words["value"] == ["0", "1"] and "boş → bos (1. sn)" in words["choices"][1][0]
+    text, video, words = ui.mark_feedback("a.mp4", ["1"], feedback.FALSE_ALARM)
+    assert words["value"] == ["0"] and "[Gemini yanlış duymuş]" in words["choices"][1][0] and "İşaretleriniz" in text
+    assert feedback.FALSE_ALARM in (drive / feedback.LOG_NAME).read_text("utf-8")
+    assert "seçin" in ui.mark_feedback("a.mp4", [], feedback.REAL)[0]
+    assert "kaydedilemedi" in ui.mark_feedback("yok.mp4", ["0"], feedback.REAL)[0]
