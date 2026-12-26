@@ -110,7 +110,7 @@ Arayüzü GPU'suz denemek için: `H3APP_FAKE=1 H3APP_FAKE_VIDEO=ornek.mp4 H3APP_
 - Bilgisayar uzun süre uykuda kalırsa Colab runtime'ı silebilir. Bitmiş videolar Drive'a yazıldığı için korunur; yarım kalan üretim kaybolur.
 - Uzun video (çok bloklu) modu gerçek GPU'da 30 saniye / 2 blokla denendi (A100, 17 Kasım 2026: ~6 dk kurulum + blok başına ~11 dk; replikler ve kesmeler plandaki yerlerinde). Daha uzun (45–60 sn) videolar henüz denenmedi. Bu modda bloklar Gemini'nin otomatik izlemesinden geçmez; yalnızca kesme ve ses kontrolü yapılır.
 - Gerçek GPU'da yalnızca tek referans görselle üretim yapıldı; birden fazla görsel ve rol (karakter + arka plan + nesne) henüz denenmedi.
-- Prompt'ta yazı yasağı olsa da model bazen camdan ya da uzaktan görünen binalarda bulanık, kısmen okunabilir tabela çiziyor (17 Kasım 2026'daki iki gerçek denemede görüldü). Otomatik izleme bunu "orta" önemde bildirir; yeniden üretim tetiklenmez.
+- Prompt'ta yazı yasağı olsa da model bazen camdan ya da uzaktan görünen binalarda bulanık, kısmen okunabilir tabela çiziyor (17 Kasım ve 26 Aralık 2026 gerçek denemelerinde görüldü; yeni seed düzeltmedi). Bu yüzden istenmeyen arka plan yazısı en fazla "orta" kusur sayılır ve tek başına yeniden üretim başlatmaz. Prompt'ta tırnak içinde istenen bir yazı yanlış çıkarsa ya da altyazı/filigran belirirse önem düşürülmez.
 - H3 tek üretimde 5–15 saniye için eğitilmiştir; daha uzun videolar bloklar hâlinde üretilir.
 
 ## Lisanslar

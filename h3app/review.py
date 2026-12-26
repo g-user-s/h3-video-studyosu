@@ -98,6 +98,25 @@ def normalize(raw):
             "transcript": transcript, "defects": defects, "summary": str((raw or {}).get("summary") or "").strip()}
 
 
+# Arka planda kendiliğinden çıkan tabela/yazı. Altyazı ve filigran bu kurala girmez: bütün görüntüyü bozarlar.
+_SIGN_RE = re.compile(r"\b(?:text|lettering|letters|sign|signs|signage|signboards?|storefront|logos?|banners?|tabela\w*|yazı\w*)\b", re.I)
+_NOT_SIGN_RE = re.compile(r"\b(?:subtitles?|captions?|watermarks?|overlay|altyazı\w*|hands?|fingers?|arms?|limbs?|legs?|faces?|"
+                          r"lips?|identity|teleport\w*|morph\w*|duplicat\w*|disappear\w*|vanish\w*)\b", re.I)
+
+
+def soften_background_text(prompt, defects):
+    """İstenmeyen arka plan yazısını en fazla orta önemde tutar, böylece tek başına yeniden üretim başlatmaz: H3 yasağa
+    rağmen tabela çizebiliyor ve yeni seed bunu düzeltmiyor (17.11 ve 26.12.2026 denemeleri). Prompt ekranda belirli bir
+    yazı istiyorsa (çift tırnak) dokunulmaz. Aynı kusur el, yüz ya da kaybolan nesne de anlatıyorsa dokunulmaz."""
+    if re.search(r'"[^"\n]+"', re.sub(r"<d>.*?</d>", "", prompt or "", flags=re.S)):
+        return defects
+    for d in defects:
+        if (d["severity"] == "high" and "speech" not in d["category"].lower() and _SIGN_RE.search(d["description"])
+                and not _NOT_SIGN_RE.search(d["description"])):
+            d["severity"] = "medium"
+    return defects
+
+
 def dialogue_lines(prompt):
     """Prompttaki <d> replikleri, [Turkish] gibi dil etiketi olmadan."""
     lines = []
@@ -278,6 +297,7 @@ def review_video(path, prompt, api_key, images=(), roles=None, models=None, log=
             client = prompt_writer._client(api_key, TIMEOUT_MS)   # değişkende tutulmalı (bkz. prompt_writer)
             resp = client.models.generate_content(model=m, contents=parts, config=cfg)
             result = normalize(prompt_writer._parse_json(resp.text or ""))
+            soften_background_text(prompt, result["defects"])
             result["kor_dinleme"] = None
             if dialogue_lines(prompt):      # replik yoksa beklenen cevap da yoktur, izleyicinin duyduğu yeterli
                 heard = transcribe(path, api_key, _language(prompt), models, log)

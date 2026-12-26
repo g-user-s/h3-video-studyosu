@@ -251,3 +251,38 @@ def test_helium_thinks_at_medium_level(monkeypatch):
         assert prompt_writer._stream_text("k", m, "s", ["c"], 0.3) == "ok"
     assert seen["gemini-helium"].thinking_level.value == "MEDIUM" and seen["gemini-3.8-flash"] is None
     assert config.FIRST_CHUNK_SECONDS == 45
+
+
+def _defect(text, category="Scene and style consistency"):
+    return {"start_s": 0, "end_s": 1, "severity": "high", "category": category, "description": text}
+
+
+REAL_SIGNS = (
+    "Readable text 'Cahve' and 'Baklava' visible on a shop sign through the doorway, violating the prompt's negative constraint.",
+    'Readable text and signboards are visible on buildings outside the window (e.g., "MEATY RESTAURANT", "Eczane", "Saray"), '
+    "which directly violates the prompt's negative constraint to have no readable text or lettering.",
+    "Readable Turkish text 'GENÇ AYAK' and 'AYAKKABI' is visible on a red storefront sign through the train window, violating "
+    "the negative constraint against readable text.")
+
+
+def test_unwanted_background_text_never_triggers_regeneration():
+    prompt = "A train. No readable text anywhere. <d>[Turkish] Koltuk boş mu?</d>"
+    for text in REAL_SIGNS:                                  # 26.12.2026 izleme çıktıları
+        assert review.soften_background_text(prompt, [_defect(text)])[0]["severity"] == "medium"
+    asked = prompt + ' A sign reads "ÇAY EVİ".'
+    assert review.soften_background_text(asked, [_defect("The sign text is misspelled")])[0]["severity"] == "high"
+    for text in ("Burned-in subtitles with garbled text", "Extra hand appears next to the sign", "The man's face morphs",
+                 "The glass vanishes", "A watermark logo covers the corner"):
+        assert review.soften_background_text(prompt, [_defect(text)])[0]["severity"] == "high", text
+    assert review.soften_background_text(prompt, [_defect("Spoken text differs", "speech")])[0]["severity"] == "high"
+
+
+def test_sign_only_video_passes_review(monkeypatch, tmp_path):
+    vid = _make_av_clip(str(tmp_path / "v.mp4"), "red", seconds=1)
+
+    class Models:
+        def generate_content(self, model, contents, config):
+            return pytypes.SimpleNamespace(text=json.dumps({"verdict": "fail", "defects": [_defect(REAL_SIGNS[0])]}))
+    monkeypatch.setattr(prompt_writer, "_client", lambda key, timeout_ms=0: pytypes.SimpleNamespace(models=Models()))
+    r = review.review_video(vid, "A quiet room.", "k")
+    assert r["verdict"] == "pass" and not review.blocking(r) and r["defects"][0]["severity"] == "medium"
