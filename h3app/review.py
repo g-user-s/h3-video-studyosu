@@ -119,11 +119,47 @@ def words(text):
     return out
 
 
+_ONES = ("", "bir", "iki", "üç", "dört", "beş", "altı", "yedi", "sekiz", "dokuz")
+_TENS = ("", "on", "yirmi", "otuz", "kırk", "elli", "altmış", "yetmiş", "seksen", "doksan")
+
+
+def _spoken_words(text):
+    """words(), ama 0-999 arası rakamlar yazıyla: dinleyici "üç"ü "3" yazabilir."""
+    out = []
+    for w, k in words(text):
+        if re.fullmatch(r"[0-9]{1,3}", w):
+            n = int(w)
+            h, t, o = n // 100, n // 10 % 10, n % 10
+            names = ([_ONES[h]] if h > 1 else []) + (["yüz"] if h else []) + [_TENS[t], _ONES[o]] if n else ["sıfır"]
+            out += [(x, (x, x)) for x in names if x]
+        else:
+            out.append((w, k))
+    return out
+
+
+def _natural(exp, got):
+    """İki kelime dizisi doğal söyleyişte aynı mı? Bitişik/ayrı yazım (kır atını/kıratını), yumuşak g'nin erimesi
+    (doğru/doru), -yor/-yo ve uzayan son ünlü (şıra/şıraa) hata değildir. ş/s, ç/c, ı/i ve ğ/g farkı hatadır."""
+    def joined(keys):
+        return "".join(re.sub(r"yor$", "yo", k) for k in keys)
+    e, h = joined(exp), joined(got)
+    if not e or not h:
+        return False
+    long_vowel = r"([aeıioöuü])\1+"
+    forms = {h, re.sub(long_vowel + "$", r"\1", h)}
+    if e in forms:
+        return True
+    if "ğ" not in e:
+        return False
+    soft = h.replace("ğ", "")
+    return e.replace("ğ", "") in {soft, re.sub(long_vowel, r"\1", soft)}
+
+
 def word_diff(expected, transcript):
     """Beklenen repliklerle duyulanların kelime farkları: [{'beklenen', 'duyulan', 'saniye', 'konusan'}].
     Boş 'duyulan': kelime söylenmemiş; boş 'beklenen': fazladan söylenmiş. saniye: o repliğin başlangıcı."""
-    exp = [w for line in expected for w in words(line)]
-    got = [(w, k, t) for t in transcript or [] for w, k in words(t["text"])]
+    exp = [w for line in expected for w in _spoken_words(line)]
+    got = [(w, k, t) for t in transcript or [] for w, k in _spoken_words(t["text"])]
     known, said = {}, {k[0] for _, k in exp}
     for _, k in exp:                      # Türkçe ya da genel küçük harfte eşitse aynı kelimedir ("IS" = "is")
         known.setdefault(k[0], k)
@@ -136,10 +172,14 @@ def word_diff(expected, transcript):
     for op, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
         if op == "equal":
             continue
+        if _natural([k[0] for k in a[i1:i2]], [k[0] for k in b[j1:j2]]):
+            continue
         near = got[min(j1, len(got) - 1)][2] if got else {}
         pairs = ([(i, i + 1, j, j + 1) for i, j in zip(range(i1, i2), range(j1, j2))] if i2 - i1 == j2 - j1
                  else [(i1, i2, j1, j2)])
         for x1, x2, y1, y2 in pairs:
+            if _natural([k[0] for k in a[x1:x2]], [k[0] for k in b[y1:y2]]):
+                continue
             seg = got[y1][2] if y2 > y1 else near
             out.append({"beklenen": " ".join(w for w, _ in exp[x1:x2]), "duyulan": " ".join(g[0] for g in got[y1:y2]),
                         "saniye": seg.get("start_s", 0), "konusan": seg.get("speaker", "")})

@@ -69,7 +69,10 @@ _SIGNAGE_NONE = ("No readable text, signboards, logos, banners or lettering anyw
 _SIGNAGE_ONLY = ("Only the exact quoted sign text appears; no other signs, extra boards or background lettering "
                  "anywhere in the frame.")
 _SIGNAGE = f"""- Signage: when the user did not ask for on-screen text in quotes, state explicitly: "{_SIGNAGE_NONE}"
-  When the user asked for specific quoted sign text, state explicitly: "{_SIGNAGE_ONLY}\""""
+  When the user asked for specific quoted sign text, state explicitly: "{_SIGNAGE_ONLY}"
+  A ban alone does not work: the video model still paints shop signs wherever a street is visible. So also leave signs
+  no place to appear. Unless the user asks for a street, shops or a town view, describe what is seen through every
+  window and open doorway as sky, hills, trees, fields, a drawn curtain or a plain wall, and keep doors closed."""
 _SPEECH = """- Background speech: ONLY when the user's scene has a crowd, market, bazaar or busy public place, write
   2-3 short, natural background lines in the local language (Turkish for Turkey) as real dialogue, e.g. a
   vendor and a customer bargaining, heard at a lower level under the ambience; the crowd voices are the

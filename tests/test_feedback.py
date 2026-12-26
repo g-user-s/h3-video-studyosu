@@ -177,3 +177,26 @@ def test_adding_missed_error_from_the_interface(monkeypatch, tmp_path):
     text, _, words, exp, _ = ui.add_missed_feedback("b.mp4", "boş", "bos")
     assert "kaçırdığı" in text and "Gemini kaçırdı" in words["choices"][0][0] and exp["value"] == ""
     assert "yazın" in ui.add_missed_feedback("b.mp4", " ", "")[0]
+
+
+V1 = ["Paşa kalktı, aniden vali beyden kâğıt istedi.", "Çığ düşünce öğretmen doğru yolu gösterdi."]
+V2 = ["Şu köşedeki yaşlı kuşçu üç şişe şıra sattı.", "Kılıç ustası ılık rüzgârda kır atını arıyor."]
+
+
+def heard(lines, *texts):
+    return review.diff_text(review.word_diff(lines, [seg(t) for t in texts]))
+
+
+def test_real_listening_results_of_26_december():
+    """Gerçek kör dinleme çıktıları: gerçek hatalar kalır, doğal söyleyiş ve yazım farkı alarm vermez."""
+    assert heard(V1, "Paşa kalktı. Aniden vali beyden kaat istedi.", "Çı dününce öretmen doru yolu gösterdi.") == "kâğıt → kaat, düşünce → dününce"
+    assert heard(V2, "Şu köşedeki yaşlı kuşçu 3 şişe şıra sattı.", "Kılıç ustası ılık rüzgarda kıratını arıyor.") == ""
+    assert heard(V2, "Şu köşedeki yaşlı kuşçu üç şişe şıraa sattı.", "Kılıç ustası ılık rüzgarda kıratını arıyo.") == ""
+
+
+def test_natural_speech_does_not_hide_real_errors():
+    for said, wrong in (("Paşa", "Pasa"), ("yaşlı", "yaslı"), ("ılık", "ilik"), ("Çığ", "Cığ"), ("kâğıt", "kagıt"),
+                        ("saat", "sat"), ("sat", "saat"), ("arıyor", "arıyorum"), ("üç", "4"), ("doru", "doğru")):
+        assert heard([said], wrong) == f"{said} → {'dört' if wrong == '4' else wrong}"
+    assert heard(["yüz yirmi beş lira"], "125 lira") == "" and heard(["iki yüz"], "200") == "" and heard(["sıfır"], "0") == ""
+    assert heard(["üç şişe"], "") == "üç şişe → (söylenmedi)"

@@ -126,6 +126,8 @@ THINKING_LEVELS = {"gemini-helium": "medium"}
 # Üretilen videoyu izleyen Gemini modelleri (sırayla). 16.11.2026 kör testinde fazladan eli 2.5-flash ve
 # 3-flash-preview buldu, 3.5-flash-lite kaçırdı: izlemede lite model kullanılmaz. 17.11.2026: gemini-2.5-flash
 # yeni kullanıcılara kapatıldı (404 NOT_FOUND), zincirden çıkarıldı; yedek olarak lite olmayan 3.8-flash.
+# 26.12.2026 kör dinleme (gerçek H3 sesi, 3'er deneme): kullanıcının da duyduğu "kâğıt → kaat"ı yalnızca
+# 3-flash-preview yakaladı (3/3) ve temiz videoda yanlış alarm vermedi; 3.8-flash ile helium kaçırdı.
 REVIEW_MODELS = ("gemini-3-flash-preview", "gemini-3.8-flash")
 # İzleme yüksek önemde kusur bulursa yeni seed ile en fazla bu kadar yeniden deneme; en iyi aday tutulur
 REVIEW_RETRIES = 2
