@@ -201,3 +201,53 @@ def test_review_video_turns_wrong_line_into_blocking_defect(monkeypatch, tmp_pat
     heard["text"] = "Koltuk boş mu"
     r = review.review_video(vid, prompt, "k")
     assert r["verdict"] == "pass" and review.summary(r).endswith("kusur bulunmadı. Duyulan: Koltuk boş mu")
+
+
+def _speaking_models(monkeypatch, seen, blind):
+    class Models:
+        def generate_content(self, model, contents, config):
+            seen.append((model, contents, config.system_instruction))
+            if config.system_instruction.startswith("You are a phonetic"):
+                return blind()
+            return pytypes.SimpleNamespace(text=json.dumps({"defects": [], "transcript": [{"start_s": 1, "text": "Koltuk boş mu"}]}))
+    monkeypatch.setattr(prompt_writer, "_client", lambda key, timeout_ms=0: pytypes.SimpleNamespace(models=Models()))
+
+
+def test_blind_listener_never_sees_the_script_and_overrules_the_watcher(monkeypatch, tmp_path):
+    vid = _make_av_clip(str(tmp_path / "v.mp4"), "red", seconds=1)
+    seen = []
+    _speaking_models(monkeypatch, seen, lambda: pytypes.SimpleNamespace(
+        text=json.dumps({"transcript": [{"start_s": 1, "text": "Koltuk bos mu"}]})))
+    r = review.review_video(vid, "<d>[Turkish] Koltuk boş mu?</d>", "k")
+    assert review.blocking(r) and r["defects"][0]["words"][0]["duyulan"] == "bos" and r["kor_dinleme"] == r["model"]
+    model, contents, system = seen[1]
+    assert contents[0].inline_data.mime_type == "audio/wav" and "Turkish spelling" in system
+    assert "oltuk" not in system + str(contents[1:]) and len(contents) == 2
+    seen.clear()
+    review.review_video(vid, "replik yok", "k")
+    assert len(seen) == 1                                   # repliksiz videoda ek istek yok
+
+
+def test_failed_blind_listening_falls_back_and_says_so(monkeypatch, tmp_path):
+    vid = _make_av_clip(str(tmp_path / "v.mp4"), "red", seconds=1)
+
+    def fail():
+        raise RuntimeError("503 UNAVAILABLE")
+    logs = []
+    _speaking_models(monkeypatch, [], fail)
+    r = review.review_video(vid, "<d>[Turkish] Koltuk boş mu?</d>", "k", log=logs.append)
+    assert r["kor_dinleme"] is None and r["defects"] == [] and any("Kör dinleme yapılamadı" in m for m in logs)
+
+
+def test_helium_thinks_at_medium_level(monkeypatch):
+    seen = {}
+
+    class Models:
+        def generate_content_stream(self, model, contents, config):
+            seen[model] = config.thinking_config
+            yield pytypes.SimpleNamespace(text="ok")
+    monkeypatch.setattr(prompt_writer, "_client", lambda *a, **k: pytypes.SimpleNamespace(models=Models()))
+    for m in ("gemini-helium", "gemini-3.8-flash"):
+        assert prompt_writer._stream_text("k", m, "s", ["c"], 0.3) == "ok"
+    assert seen["gemini-helium"].thinking_level.value == "MEDIUM" and seen["gemini-3.8-flash"] is None
+    assert config.FIRST_CHUNK_SECONDS == 45

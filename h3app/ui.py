@@ -305,6 +305,17 @@ def pick_feedback(video):
     return gr.update(choices=choices, value=[k for label, k in choices if not label.endswith("]")])
 
 
+def add_missed_feedback(video, expected, heard):
+    """Gemini'nin kaçırdığı hatayı ekler; başarılıysa yazı kutularını boşaltır."""
+    if not video:
+        return "⚠️ Önce bir video seçin.", gr.update(), gr.update(), gr.update(), gr.update()
+    try:
+        _sync_to_drive(feedback.add_missed(video, expected, heard, config.OUTPUT_DIR, _state.get("drive_dir")))
+    except Exception as e:
+        return f"⚠️ Kaydedilemedi: {e}", gr.update(), gr.update(), gr.update(), gr.update()
+    return (*show_feedback(video), gr.update(value=""), gr.update(value=""))
+
+
 def mark_feedback(video, keys, value):
     """Seçilen kelimeleri işaretler, kaydeder ve özeti yeniler."""
     if not video or not keys:
@@ -1489,9 +1500,14 @@ def build():
                 fb_false = gr.Button("👂 Gemini yanlış duymuş", elem_id="gb-yanlis-alarm")
                 fb_real = gr.Button("❌ Gerçekten yanlış söylenmiş", elem_id="gb-gercek")
                 fb_clear = gr.Button("↩️ İşareti kaldır", elem_id="gb-kaldir")
+            with gr.Row():
+                fb_exp = gr.Textbox(label="Gemini kaçırdıysa: beklenen", placeholder="boş", elem_id="gb-beklenen")
+                fb_heard = gr.Textbox(label="Sizin duyduğunuz (boş: söylenmedi)", placeholder="bos", elem_id="gb-duyulan")
+                fb_add = gr.Button("➕ Kaçırılan hatayı ekle", elem_id="gb-ekle")
             fb_view = gr.Markdown()
             fb_out = [fb_view, fb_video, fb_words]
             fb_btn.click(show_feedback, fb_video, fb_out)
+            fb_add.click(add_missed_feedback, [fb_video, fb_exp, fb_heard], fb_out + [fb_exp, fb_heard])
             fb_video.input(pick_feedback, fb_video, fb_words)
             fb_false.click(lambda v, k: mark_feedback(v, k, feedback.FALSE_ALARM), [fb_video, fb_words], fb_out)
             fb_real.click(lambda v, k: mark_feedback(v, k, feedback.REAL), [fb_video, fb_words], fb_out)

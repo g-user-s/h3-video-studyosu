@@ -35,6 +35,18 @@ Answer ONLY with JSON: {"verdict": "pass" | "fail", "transcript": [{"start_s": n
 "speaker": string, "text": string}], "defects": [{"start_s": number, "end_s": number,
 "severity": "high" | "medium" | "low", "category": string, "description": string}], "summary": string}"""
 
+# Kör dinleme: beklenen replikler ve prompt BİLEREK verilmez. 26.12.2026'da izleyici prompt'taki "boş"u gördüğü için
+# söylenen "bos"u da "boş" yazdı ve hatalı videoyu seçtirdi.
+LISTEN = """You are a phonetic transcriber checking a pronunciation recording. You get only the audio; the script is unknown.
+Write exactly the sounds that are spoken, using %s spelling. The speaker may mispronounce words.
+- Never replace an odd or meaningless word with a real word that would fit the sentence. Write the odd word.
+- Listen separately to every s/ş, c/ç, z/s, g/ğ, ı/i, o/ö and u/ü. If you hear a plain s, write s, even if ş would make
+  a real word.
+- Write dropped sounds as dropped ("bi", not "bir", when no r is heard).
+- Write numbers as words. Leave out laughs, sighs, noises and music.
+Answer ONLY with JSON: {"transcript": [{"start_s": number, "end_s": number, "speaker": string, "text": string}]}
+Use an empty list when nobody speaks."""
+
 SEVERITIES = ("high", "medium", "low")
 SEVERITY_TR = {"high": "yüksek", "medium": "orta", "low": "düşük"}
 TIMEOUT_MS = 240_000
@@ -112,12 +124,14 @@ def word_diff(expected, transcript):
     Boş 'duyulan': kelime söylenmemiş; boş 'beklenen': fazladan söylenmiş. saniye: o repliğin başlangıcı."""
     exp = [w for line in expected for w in words(line)]
     got = [(w, k, t) for t in transcript or [] for w, k in words(t["text"])]
-    known = {}
+    known, said = {}, {k[0] for _, k in exp}
     for _, k in exp:                      # Türkçe ya da genel küçük harfte eşitse aynı kelimedir ("IS" = "is")
         known.setdefault(k[0], k)
         known.setdefault(k[1], k)
     a = [k for _, k in exp]
-    b = [known.get(k[0]) or known.get(k[1]) or k for _, k, _ in got]
+    # Günlük konuşmada "bir"in r'si düşer ("bi numara"): doğal söyleyiş, hata değil
+    b = [known["bir"] if k[0] == "bi" and "bir" in said and "bi" not in said
+         else known.get(k[0]) or known.get(k[1]) or k for _, k, _ in got]
     out = []
     for op, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
         if op == "equal":
@@ -163,6 +177,50 @@ def compare_transcript(prompt, transcript):
              "description": f"Replik uyuşmuyor, yanlış kelimeler: {diff_text(diff)}. {full}"}]
 
 
+def _audio(path, dest_dir):
+    """Videonun sesi (16 kHz tek kanal wav); ses yoksa None."""
+    out = os.path.join(dest_dir, "ses.wav")
+    try:
+        subprocess.run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", path, "-vn", "-ac", "1",
+                        "-ar", "16000", out], check=True, timeout=120)
+        return out if os.path.getsize(out) > 1000 else None
+    except Exception:
+        return None
+
+
+def transcribe(path, api_key, language="Turkish", models=None, log=None):
+    """Kör dinleme: yalnızca sesi verir, prompt'u ve beklenen replikleri vermez. {'transcript', 'model'} ya da None."""
+    from google.genai import types
+    with tempfile.TemporaryDirectory(prefix="h3app_dinleme_") as tmp:
+        wav = _audio(path, tmp)
+        if not wav:
+            return None
+        with open(wav, "rb") as f:
+            data = f.read()
+    cfg = types.GenerateContentConfig(system_instruction=LISTEN.replace("%s", language), temperature=0.0,
+                                      response_mime_type="application/json")
+    for m in prompt_writer.available(models or config.REVIEW_MODELS):
+        try:
+            client = prompt_writer._client(api_key, TIMEOUT_MS)
+            resp = client.models.generate_content(
+                model=m, contents=[types.Part.from_bytes(data=data, mime_type="audio/wav"), "Transcribe this audio."], config=cfg)
+            raw = prompt_writer._parse_json(resp.text or "")
+            if not isinstance(raw, dict) or not isinstance(raw.get("transcript"), list):
+                raise ValueError("transkript listesi gelmedi")
+            return {"transcript": normalize(raw)["transcript"], "model": m}
+        except Exception as e:
+            if prompt_writer.gone(e):
+                prompt_writer.mark_gone(m, log)
+            elif log:
+                log(f"   👂 {m} sesi yazıya dökemedi ({str(e)[:120]}).")
+    return None
+
+
+def _language(prompt):
+    m = re.search(r"<d>\s*\[([A-Za-z ]+)\]", prompt or "")
+    return m.group(1).strip() if m else "Turkish"
+
+
 def review_video(path, prompt, api_key, images=(), roles=None, models=None, log=None):
     """Videoyu izletir. {'verdict', 'transcript', 'defects', 'summary', 'model'} ya da (hiçbir model yanıt vermezse) None döner."""
     from google.genai import types
@@ -180,6 +238,14 @@ def review_video(path, prompt, api_key, images=(), roles=None, models=None, log=
             client = prompt_writer._client(api_key, TIMEOUT_MS)   # değişkende tutulmalı (bkz. prompt_writer)
             resp = client.models.generate_content(model=m, contents=parts, config=cfg)
             result = normalize(prompt_writer._parse_json(resp.text or ""))
+            result["kor_dinleme"] = None
+            if dialogue_lines(prompt):      # replik yoksa beklenen cevap da yoktur, izleyicinin duyduğu yeterli
+                heard = transcribe(path, api_key, _language(prompt), models, log)
+                if heard:
+                    result["transcript"], result["kor_dinleme"] = heard["transcript"], heard["model"]
+                elif log:
+                    log("   ⚠️ Kör dinleme yapılamadı; replikler prompt'u gören izleyicinin duyduğuyla karşılaştırıldı, "
+                        "telaffuz hatası kaçabilir.")
             result["defects"] += compare_transcript(prompt, result.get("transcript"))
             result["defects"].sort(key=lambda d: (SEVERITIES.index(d["severity"]), d["start_s"]))
             result["verdict"] = "fail" if any(d["severity"] == "high" for d in result["defects"]) else "pass"

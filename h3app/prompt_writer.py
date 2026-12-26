@@ -510,7 +510,9 @@ def _stream_text(api_key, model, system, contents, temperature, first_chunk=None
         cfg = types.GenerateContentConfig(temperature=temperature)
         contents = [f"Instructions:\n{system}\n\n---\n"] + list(contents)
     else:
-        cfg = types.GenerateContentConfig(system_instruction=system, temperature=temperature)
+        level = config.THINKING_LEVELS.get(model)
+        cfg = types.GenerateContentConfig(system_instruction=system, temperature=temperature, **(
+            {"thinking_config": types.ThinkingConfig(thinking_level=level)} if level else {}))
     q, done = queue.Queue(), object()
 
     def work():

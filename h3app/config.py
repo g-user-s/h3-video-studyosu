@@ -118,7 +118,11 @@ TARGET_LUFS = -16.0
 GEMINI_MODEL = "gemini-helium"
 GEMINI_FALLBACK_MODELS = ("gemini-3.8-flash", "gemini-3.5-flash-lite", "gemma-4-31b-it")
 # Her model ilk metin parçasını bu kadar saniyede göndermezse ya da yoğunsa (503/429) sıradakine geçilir
-FIRST_CHUNK_SECONDS = 10
+# 26.12.2026 gerçek üretim: 10 sn'de gemini-helium ve 3.8-flash yetişemedi, prompt'u lite model yazdı. Model uzun
+# talimatı okuyup düşünürken metin göndermez; "OK" yazdıran kısa hız testi bunu ölçmez.
+FIRST_CHUNK_SECONDS = 45
+# Düşünme seviyesi (listede olmayan model kendi varsayılanını kullanır; Helium'un varsayılanı high, daha yavaş)
+THINKING_LEVELS = {"gemini-helium": "medium"}
 # Üretilen videoyu izleyen Gemini modelleri (sırayla). 16.11.2026 kör testinde fazladan eli 2.5-flash ve
 # 3-flash-preview buldu, 3.5-flash-lite kaçırdı: izlemede lite model kullanılmaz. 17.11.2026: gemini-2.5-flash
 # yeni kullanıcılara kapatıldı (404 NOT_FOUND), zincirden çıkarıldı; yedek olarak lite olmayan 3.8-flash.

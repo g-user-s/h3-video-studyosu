@@ -98,7 +98,7 @@ def test_marks_separate_false_alarms_and_survive_resave(tmp_path):
     os.makedirs(drive)
     silent = feedback.entry("s.mp4", "2026-12-25", "H3", 1, 1, PROMPT, res(), feedback.REGENERATED)
     feedback.save([make("a.mp4", BAD, feedback.REGENERATED), make("b.mp4", GOOD, feedback.ACCEPTED), silent], out)
-    assert [v for _, v in feedback.markable(feedback.load(out))] == ["a.mp4", "s.mp4"]
+    assert [v for _, v in feedback.markable(feedback.load(out))] == ["b.mp4", "a.mp4", "s.mp4"]
 
     feedback.mark("a.mp4", ["1"], feedback.FALSE_ALARM, out)
     rows = feedback.load(out)
@@ -110,7 +110,7 @@ def test_marks_separate_false_alarms_and_survive_resave(tmp_path):
     rows = feedback.load(out)
     text = feedback.report(rows)
     assert "3 farkın 2 tanesinde Gemini yanlış duymuş, 1 tanesi gerçek hata" in text and "yeniden üretim: 1." in text
-    assert "(gereksiz yeniden üretim)" in text and [label[0] for label, _ in feedback.markable(rows)] == ["✔", "✔"]
+    assert "(gereksiz yeniden üretim)" in text and [label[0] for label, _ in feedback.markable(rows)] == ["b", "✔", "✔"]
 
     feedback.mark("a.mp4", ["0", "1"], None, out)
     assert not feedback.needless(next(e for e in feedback.load(out) if e["video"] == "a.mp4"))
@@ -146,3 +146,34 @@ def test_unwanted_speech_can_be_marked(tmp_path):
     feedback.mark("a.mp4", ["0", "1"], feedback.FALSE_ALARM, str(tmp_path))
     rows = feedback.load(str(tmp_path))
     assert feedback.needless(rows[0]) and feedback.word_stats(rows) == []
+
+
+def test_missed_error_can_be_added_and_removed(tmp_path):
+    """26.12.2026: seed1022'de "bos" söylendi, Gemini "boş" yazdı ve videoyu temiz saydı."""
+    out = str(tmp_path)
+    feedback.save([make("b.mp4", GOOD, feedback.ACCEPTED)], out)
+    feedback.add_missed("b.mp4", "boş", "bos", out)
+    feedback.save([make("b.mp4", GOOD, feedback.ACCEPTED, chosen=True)], out)      # üretimin yeniden yazması silmez
+    rows = feedback.load(out)
+    assert rows[0]["secildi"] and "_isaret" not in rows[0] and feedback.items(rows[0]) == [("boş → bos  [Gemini kaçırdı]", "0")]
+    text = feedback.report(rows)
+    assert "1 videoda 1 hata" in text and "· 0 kusursuz ·" in text and "| boş | 1 / 2 | bos | – |" in text
+    assert "İşaretleriniz" not in text
+    feedback.mark("b.mp4", ["0"], None, out)
+    assert feedback.load(out)[0]["yanlis_kelimeler"] == []
+
+
+def test_dropped_r_in_bir_is_natural_speech():
+    lines = ["Dede, bir numaralı koltuk boş mu?"]
+    assert review.word_diff(lines, [seg("Dede bi numaralı koltuk boş mu")]) == []
+    assert review.diff_text(review.word_diff(lines, [seg("Dede bi numaralı koltuk bos mu")])) == "boş → bos"
+    assert review.diff_text(review.word_diff(["İki kişi"], [seg("bi kişi")])) == "İki → bi"
+
+
+def test_adding_missed_error_from_the_interface(monkeypatch, tmp_path):
+    ui, _ = _ui(monkeypatch, tmp_path, [GOOD])
+    monkeypatch.setitem(ui._state, "drive_dir", None)
+    ui._save_feedback([make("b.mp4", GOOD, feedback.ACCEPTED)], print)
+    text, _, words, exp, _ = ui.add_missed_feedback("b.mp4", "boş", "bos")
+    assert "kaçırdığı" in text and "Gemini kaçırdı" in words["choices"][0][0] and exp["value"] == ""
+    assert "yazın" in ui.add_missed_feedback("b.mp4", " ", "")[0]

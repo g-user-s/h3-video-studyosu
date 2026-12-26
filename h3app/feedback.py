@@ -21,6 +21,7 @@ REGENERATED, ACCEPTED, GAVE_UP, UNWATCHED = "yeniden üretildi", "kabul edildi",
 
 FALSE_ALARM, REAL = "yanlis_alarm", "gercek"
 MARK_TR = {FALSE_ALARM: "Gemini yanlış duymuş", REAL: "gerçekten yanlış"}
+USER = "kullanici"               # kullanıcının eklediği, Gemini'nin kaçırdığı fark (kaynak alanı)
 SILENT = "sessiz"                # 'replik duyulmadı' kusurunun işaret anahtarı (kelimesi yoktur)
 _write_lock = threading.RLock()  # üretim iş parçacığı kayıt yazarken arayüzden işaret gelebilir
 
@@ -50,7 +51,8 @@ def entry(video, when, method, seed, attempt, prompt, result, decision, chosen=F
     """Bir adayın kaydı. result: review.review_video çıktısı ya da None (izlenemedi)."""
     res = result or {}
     return {"zaman": when, "video": video, "yontem": method, "seed": seed, "deneme": attempt, "karar": decision,
-            "secildi": bool(chosen), "izleyici": res.get("model", ""), "beklenen": review.dialogue_lines(prompt),
+            "secildi": bool(chosen), "izleyici": res.get("model", ""), "kor_dinleme": res.get("kor_dinleme"),
+            "beklenen": review.dialogue_lines(prompt),
             "duyulan": res.get("transcript") or [],
             "yanlis_kelimeler": [w for d in res.get("defects") or [] for w in d.get("words") or []],
             "kusurlar": [{k: d[k] for k in ("start_s", "end_s", "severity", "category", "description")}
@@ -67,9 +69,12 @@ def _write(path, text):
 def _keep_marks(new, old):
     """Video yeniden kaydedilirken (ör. 'seçildi' bilgisi) kullanıcının koyduğu işaretler kaybolmasın."""
     words, before = new.get("yanlis_kelimeler") or [], (old or {}).get("yanlis_kelimeler") or []
+    added = [b for b in before if b.get("kaynak") == USER]
+    if added and not new.get("_isaret") and not any(w.get("kaynak") == USER for w in words):
+        words = words + added
     if len(words) == len(before):
         words = [{**w, "isaret": b["isaret"]} if b.get("isaret") and "isaret" not in w else w for w, b in zip(words, before)]
-    out = {**new, "yanlis_kelimeler": words}
+    out = {k: v for k, v in {**new, "yanlis_kelimeler": words}.items() if k != "_isaret"}
     if (old or {}).get("sessiz_isaret") and "sessiz_isaret" not in new:
         out["sessiz_isaret"] = old["sessiz_isaret"]
     return out
@@ -98,7 +103,8 @@ def items(e):
         return f"  [{MARK_TR[m]}]" if m in MARK_TR else ""
     def sec(w):
         return f"{w.get('saniye') or 0:.4g}".replace(".", ",")
-    out = [(f"{review.diff_text([w])} ({sec(w)} sn){tag(w.get('isaret'))}", str(i))
+    out = [(f"{review.diff_text([w])}  [Gemini kaçırdı]" if w.get("kaynak") == USER else
+            f"{review.diff_text([w])} ({sec(w)} sn){tag(w.get('isaret'))}", str(i))
            for i, w in enumerate(e.get("yanlis_kelimeler") or [])]
     if _silent(e):
         out.append(("replik duyulmadı" + tag(e.get("sessiz_isaret")), SILENT))
@@ -106,12 +112,13 @@ def items(e):
 
 
 def markable(rows):
-    """İşaretlenebilir videolar, en yeni önce: [(etiket, video)]; ✔ hepsi işaretlenmiş demektir."""
+    """İzlenen videolar, en yeni önce: [(etiket, video)]; ✔ bütün farkları işaretlenmiş demektir. Farkı olmayanlar da
+    listededir: Gemini'nin kaçırdığı hata onlara eklenebilir."""
     out = []
     for e in reversed(rows):
-        if items(e):
+        if e.get("karar") != UNWATCHED:
             marks = [w.get("isaret") for w in e.get("yanlis_kelimeler") or []] + ([e.get("sessiz_isaret")] if _silent(e) else [])
-            out.append((("✔ " if all(marks) else "") + e["video"], e["video"]))
+            out.append((("✔ " if marks and all(marks) else "") + e["video"], e["video"]))
     return out
 
 
@@ -121,11 +128,31 @@ def mark(video, keys, value, out_dir, drive_dir=None):
         e = next((x for x in load(out_dir, drive_dir) if x["video"] == video), None)
         if e is None:
             raise ValueError("kayıt bulunamadı: " + str(video))
-        e = {**e, "yanlis_kelimeler": [{**w, "isaret": value} if str(i) in keys else w
-                                       for i, w in enumerate(e.get("yanlis_kelimeler") or [])]}
+        words = []
+        for i, w in enumerate(e.get("yanlis_kelimeler") or []):
+            if str(i) not in keys:
+                words.append(w)
+            elif w.get("kaynak") != USER:
+                words.append({**w, "isaret": value})
+            elif value == REAL:
+                words.append(w)         # kullanıcının eklediği fark: gerçek hatadır; başka işaret onu siler
+        e = {**e, "yanlis_kelimeler": words, "_isaret": True}
         if SILENT in keys:
             e["sessiz_isaret"] = value
         return save([e], out_dir, drive_dir)
+
+
+def add_missed(video, expected, heard, out_dir, drive_dir=None):
+    """Kullanıcının duyduğu ama Gemini'nin kaçırdığı hatayı kaydeder (heard boş: kelime söylenmemiş)."""
+    expected, heard = (expected or "").strip(), (heard or "").strip()
+    if not expected and not heard:
+        raise ValueError("beklenen ya da duyulan kelimeyi yazın")
+    with _write_lock:
+        e = next((x for x in load(out_dir, drive_dir) if x["video"] == video), None)
+        if e is None:
+            raise ValueError("kayıt bulunamadı: " + str(video))
+        word = {"beklenen": expected, "duyulan": heard, "saniye": 0, "konusan": "", "isaret": REAL, "kaynak": USER}
+        return save([{**e, "yanlis_kelimeler": (e.get("yanlis_kelimeler") or []) + [word], "_isaret": True}], out_dir, drive_dir)
 
 
 def needless(e):
@@ -162,13 +189,17 @@ def report(rows, limit=20):
     if not rows:
         return "Henüz izleme kaydı yok. Otomatik izleme açıkken bir video üretin."
     watched = [e for e in rows if e.get("karar") != UNWATCHED]
-    clean = sum(1 for e in watched if not e.get("kusurlar"))
+    clean = sum(1 for e in watched if not e.get("kusurlar") and not e.get("yanlis_kelimeler"))
     again = sum(1 for e in rows if e.get("karar") == REGENERATED)
     out = ["# İzleme geri bildirimi", "",
            f"{len(watched)} video izlendi · {clean} kusursuz · {again} kez yeniden üretildi"
            + (f" · {len(rows) - len(watched)} video izlenemedi" if len(rows) > len(watched) else ""), "",
            "“Duyulan”, Gemini'nin duyduğudur; emin olmak için videoyu kendiniz de dinleyin.", ""]
-    marks = [m for e in rows for m in [w.get("isaret") for w in e.get("yanlis_kelimeler") or []] + [e.get("sessiz_isaret")] if m]
+    marks = [m for e in rows for m in [w.get("isaret") for w in e.get("yanlis_kelimeler") or [] if w.get("kaynak") != USER]
+             + [e.get("sessiz_isaret")] if m]
+    missed = [e["video"] for e in rows for w in e.get("yanlis_kelimeler") or [] if w.get("kaynak") == USER]
+    if missed:
+        out += [f"**Gemini'nin kaçırdığı:** {len(set(missed))} videoda {len(missed)} hata.", ""]
     if marks:
         wasted = sum(needless(e) for e in rows)
         out += [f"**İşaretleriniz:** {len(marks)} farkın {marks.count(FALSE_ALARM)} tanesinde Gemini yanlış duymuş, "
