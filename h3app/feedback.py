@@ -96,7 +96,9 @@ def items(e):
     """Videonun işaretlenebilir farkları: [(etiket, anahtar)]."""
     def tag(m):
         return f"  [{MARK_TR[m]}]" if m in MARK_TR else ""
-    out = [(f"{review.diff_text([w])} ({w.get('saniye', 0):g}. sn){tag(w.get('isaret'))}", str(i))
+    def sec(w):
+        return f"{w.get('saniye') or 0:.4g}".replace(".", ",")
+    out = [(f"{review.diff_text([w])} ({sec(w)} sn){tag(w.get('isaret'))}", str(i))
            for i, w in enumerate(e.get("yanlis_kelimeler") or [])]
     if _silent(e):
         out.append(("replik duyulmadı" + tag(e.get("sessiz_isaret")), SILENT))

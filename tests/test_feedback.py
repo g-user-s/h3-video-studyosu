@@ -130,9 +130,19 @@ def test_marking_from_the_interface(monkeypatch, tmp_path):
     monkeypatch.setitem(ui._state, "drive_dir", str(drive))
     ui._save_feedback([make("a.mp4", BAD, feedback.REGENERATED)], print)
     _, video, words = ui.show_feedback()
-    assert video["value"] == "a.mp4" and words["value"] == ["0", "1"] and "boş → bos (1. sn)" in words["choices"][1][0]
+    assert video["value"] == "a.mp4" and words["value"] == ["0", "1"] and "boş → bos (1 sn)" in words["choices"][1][0]
     text, video, words = ui.mark_feedback("a.mp4", ["1"], feedback.FALSE_ALARM)
     assert words["value"] == ["0"] and "[Gemini yanlış duymuş]" in words["choices"][1][0] and "İşaretleriniz" in text
     assert feedback.FALSE_ALARM in (drive / feedback.LOG_NAME).read_text("utf-8")
     assert "seçin" in ui.mark_feedback("a.mp4", [], feedback.REAL)[0]
     assert "kaydedilemedi" in ui.mark_feedback("yok.mp4", ["0"], feedback.REAL)[0]
+
+
+def test_unwanted_speech_can_be_marked(tmp_path):
+    r = res(seg("Kim o?", 2.5, "adam"), seg("Gel buraya", 4), prompt="replik yok")
+    e = feedback.entry("a.mp4", "2026-12-26", "H3", 1, 1, "replik yok", r, feedback.REGENERATED)
+    assert feedback.items(e) == [("(fazladan) → Kim o? (2,5 sn)", "0"), ("(fazladan) → Gel buraya (4 sn)", "1")]
+    feedback.save([e], str(tmp_path))
+    feedback.mark("a.mp4", ["0", "1"], feedback.FALSE_ALARM, str(tmp_path))
+    rows = feedback.load(str(tmp_path))
+    assert feedback.needless(rows[0]) and feedback.word_stats(rows) == []

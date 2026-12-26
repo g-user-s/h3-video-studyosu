@@ -152,7 +152,9 @@ def compare_transcript(prompt, transcript):
     full = "Beklenen: %s | Duyulan: %s" % (" / ".join(expected) or "(replik yok)", " / ".join(heard))
     if not expected:
         start = transcript[0]["start_s"]
-        return [{"start_s": start, "end_s": start, **base, "description": "Replik uyuşmuyor. " + full}]
+        extra = [{"beklenen": "", "duyulan": t["text"], "saniye": t["start_s"], "konusan": t.get("speaker", "")}
+                 for t in transcript]        # işaretlenebilsin diye her duyulan söz ayrı fark
+        return [{"start_s": start, "end_s": start, **base, "words": extra, "description": "Replik uyuşmuyor. " + full}]
     diff = word_diff(expected, transcript)
     if not diff:
         return []
