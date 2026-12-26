@@ -14,7 +14,7 @@ import time
 
 import gradio as gr
 
-from . import assemble, comfy_client, config, graphs, prompt_audit, prompt_writer, qa, review, setup_env
+from . import assemble, comfy_client, config, feedback, graphs, prompt_audit, prompt_writer, qa, review, setup_env
 
 FAKE = os.environ.get("H3APP_FAKE") == "1"   # yerel arayüz testi: GPU ve Gemini olmadan
 # H3APP_FAKE=1 ile birlikte H3APP_REAL_GEMINI=1: video sahte, Gemini gerçek (yerel prompt denemesi)
@@ -272,6 +272,25 @@ def _ready(typed_key, model):
     if not model or model == "gemini-test-pro":
         return None, model, "❌ Önce 'Modelleri listele' ile bir Gemini modeli seçin."
     return key, model, None
+
+
+def _save_feedback(entries, say):
+    """İzleme geçmişine yazar (Drive'dakiyle birleştirerek); hata üretimi durdurmaz. Yazılan dosyaları döner."""
+    try:
+        paths = feedback.save(entries, config.OUTPUT_DIR, _state.get("drive_dir"))
+        _sync_to_drive(paths)
+        return paths
+    except Exception as e:
+        say(f"   ⚠️ Geri bildirim kaydedilemedi: {str(e)[:150]}")
+        return []
+
+
+def show_feedback():
+    """Tüm oturumların izleme özeti (Drive bağlıysa oradaki geçmişle birlikte)."""
+    try:
+        return feedback.report(feedback.load(config.OUTPUT_DIR, _state.get("drive_dir")))
+    except Exception as e:
+        return f"⚠️ Geri bildirim okunamadı: {e}"
 
 
 def _audit_gate(blocks, n_images, say, others=()):
@@ -903,6 +922,14 @@ def _generate_job(h3_prompt, methods, resolution, seconds, seed, idea, brief, re
                     cand["inceleme"] = res
                     say("   " + review.summary(res))
                 cands.append(cand)
+                if rv_on:
+                    bad = review.blocking(cand["inceleme"])
+                    cand["kayit"] = feedback.entry(
+                        name, time.strftime("%Y-%m-%d %H:%M:%S"), config.METHODS[method]["label"], s_used, attempt + 1,
+                        h3_prompt, cand["inceleme"],
+                        feedback.UNWATCHED if cand["inceleme"] is None else feedback.ACCEPTED if not bad
+                        else feedback.REGENERATED if attempt < retries else feedback.GAVE_UP)
+                    files += [p for p in _save_feedback([cand["kayit"]], say) if p not in files]
                 # Her aday biter bitmez bilgi.json ve dosyalar diske ve Drive'a (kesinti koruması)
                 info["videolar"][method] = {"adaylar": [{k: c[k] for k in ("dosya", "seed", "sure_sn", "inceleme")}
                                                         for c in cands]}
@@ -913,13 +940,15 @@ def _generate_job(h3_prompt, methods, resolution, seconds, seed, idea, brief, re
                 if not review.blocking(cand["inceleme"]):
                     break
                 if attempt < retries:
+                    why = review.diff_text(cand["kayit"]["yanlis_kelimeler"])
                     say(f"🔁 Yüksek önemde kusur var; yeni seed ({int(seed) + 1000 * (attempt + 1)}) ile yeniden "
-                        f"üretiliyor ({attempt + 1}/{retries}).")
+                        f"üretiliyor ({attempt + 1}/{retries})." + (f" Yanlış kelimeler: {why}" if why else ""))
                     yield out()
             best = min(cands, key=lambda c: review.score(c["inceleme"])) if rv_on else cands[-1]
             videos[method] = best["dest"]
             info["videolar"][method].update({k: best[k] for k in ("dosya", "seed", "sure_sn", "kontrol", "inceleme")})
             if rv_on:
+                _save_feedback([{**best["kayit"], "secildi": True}], say)
                 say(f"⭐ Seçilen: {best['dosya']} (seed {best['seed']}, {len(cands)} aday) — "
                     f"izleme: {review.short(best['inceleme'])}")
             if review.blocking(best["inceleme"]):
@@ -1427,6 +1456,11 @@ def build():
         checks = gr.Gallery(label="Kontrol: videonun anları ve %100 kırpıntılar (eller, yüz, yazı)", columns=2,
                             height=360, interactive=False)
         files = gr.File(label="İndir (videolar, prompt, bilgi, kontrol)", file_count="multiple", interactive=False)
+
+        with gr.Accordion("📝 İzleme Geri Bildirimi (hangi kelimeler yanlış çıktı?)", open=False):
+            fb_btn = gr.Button("Özeti göster / yenile", elem_id="geri-bildirim")
+            fb_view = gr.Markdown()
+            fb_btn.click(show_feedback, None, fb_view)
 
         with gr.Accordion("🎬 Uzun Video · Çok Çekimli Kurgu (15–60 sn)", open=False):
             gr.Markdown(

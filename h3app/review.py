@@ -7,6 +7,7 @@ zamanla buldu, gemini-3-flash-preview de buldu, gemini-3.5-flash-lite "kusursuz"
 model sırasını kullanır ve lite modeller burada kullanılmaz. Gemini'ye ulaşılamazsa None döner; üretim engellenmez.
 """
 
+import difflib
 import os
 import re
 import subprocess
@@ -95,36 +96,69 @@ def dialogue_lines(prompt):
     return lines
 
 
-def _words(text):
-    """Kelimeler, her biri (Türkçe küçük harf, genel küçük harf) çifti. Türkçe harfler korunur: "boş" ile "bos" farklı
-    sayılır, amaç da bu. Söylenişi değiştirmeyen yazım farkları sayılmaz: büyük/küçük harf (İ/i, I/ı), kesme işareti
-    (Paşa'nın/Paşanın), düzeltme işareti (Vâli/Vali)."""
-    text = unicodedata.normalize("NFC", text or "")
-    text = re.sub(r"(?<=\w)['’‘`](?=\w)", "", text).translate(str.maketrans("âîûÂÎÛ", "aiuAİU"))
-    return [(w.replace("İ", "i").replace("I", "ı").lower(), w.replace("İ", "i").casefold())
-            for w in re.findall(r"[^\W_]+", text)]
+def words(text):
+    """[(yazıldığı gibi, anahtar)]. Türkçe harfler korunur: "boş" ile "bos" farklı sayılır, amaç da bu. Söylenişi
+    değiştirmeyen yazım farkları anahtarda kaybolur: büyük/küçük harf (İ/i, I/ı), kesme işareti (Paşa'nın/Paşanın),
+    düzeltme işareti (Vâli/Vali)."""
+    out = []
+    for w in re.findall(r"[^\W_]+(?:['’‘`][^\W_]+)*", unicodedata.normalize("NFC", text or "")):
+        k = re.sub(r"['’‘`]", "", w).translate(str.maketrans("âîûÂÎÛ", "aiuAİU")).replace("İ", "i")
+        out.append((w, (k.replace("I", "ı").lower(), k.casefold())))     # (Türkçe, genel) küçük harf
+    return out
 
 
-def _same_words(a, b):
-    a, b = _words(a), _words(b)
-    return len(a) == len(b) and all(x[0] == y[0] or x[1] == y[1] for x, y in zip(a, b))
+def word_diff(expected, transcript):
+    """Beklenen repliklerle duyulanların kelime farkları: [{'beklenen', 'duyulan', 'saniye', 'konusan'}].
+    Boş 'duyulan': kelime söylenmemiş; boş 'beklenen': fazladan söylenmiş. saniye: o repliğin başlangıcı."""
+    exp = [w for line in expected for w in words(line)]
+    got = [(w, k, t) for t in transcript or [] for w, k in words(t["text"])]
+    known = {}
+    for _, k in exp:                      # Türkçe ya da genel küçük harfte eşitse aynı kelimedir ("IS" = "is")
+        known.setdefault(k[0], k)
+        known.setdefault(k[1], k)
+    a = [k for _, k in exp]
+    b = [known.get(k[0]) or known.get(k[1]) or k for _, k, _ in got]
+    out = []
+    for op, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
+        if op == "equal":
+            continue
+        near = got[min(j1, len(got) - 1)][2] if got else {}
+        pairs = ([(i, i + 1, j, j + 1) for i, j in zip(range(i1, i2), range(j1, j2))] if i2 - i1 == j2 - j1
+                 else [(i1, i2, j1, j2)])
+        for x1, x2, y1, y2 in pairs:
+            seg = got[y1][2] if y2 > y1 else near
+            out.append({"beklenen": " ".join(w for w, _ in exp[x1:x2]), "duyulan": " ".join(g[0] for g in got[y1:y2]),
+                        "saniye": seg.get("start_s", 0), "konusan": seg.get("speaker", "")})
+    return out
+
+
+def diff_text(diff, limit=8):
+    """'boş → bos, kızım → (söylenmedi)'"""
+    text = ", ".join(f"{d['beklenen'] or '(fazladan)'} → {d['duyulan'] or '(söylenmedi)'}" for d in diff[:limit])
+    return text + (f" (+{len(diff) - limit} fark daha)" if len(diff) > limit else "")
 
 
 def compare_transcript(prompt, transcript):
-    """Beklenen repliklerle duyulanları kelime kelime karşılaştırır; uyuşmazlık yüksek kusur."""
+    """Beklenen repliklerle duyulanları kelime kelime karşılaştırır; uyuşmazlık yüksek kusur. Kusurun 'words' alanı
+    hangi kelimelerin nasıl duyulduğunu taşır."""
     expected = dialogue_lines(prompt)
     heard = [t["text"] for t in transcript or []]
     if not expected and not heard:
         return []
+    base = {"severity": "high", "category": "speech", "words": []}
     if expected and not heard:
-        return [{"start_s": 0, "end_s": 0, "severity": "high", "category": "speech",
+        return [{"start_s": 0, "end_s": 0, **base,
                  "description": "Replik duyulmadı ya da transkript boş. Beklenen: " + " / ".join(expected)}]
-    if _same_words(" ".join(expected), " ".join(heard)):
+    full = "Beklenen: %s | Duyulan: %s" % (" / ".join(expected) or "(replik yok)", " / ".join(heard))
+    if not expected:
+        start = transcript[0]["start_s"]
+        return [{"start_s": start, "end_s": start, **base, "description": "Replik uyuşmuyor. " + full}]
+    diff = word_diff(expected, transcript)
+    if not diff:
         return []
-    start = transcript[0]["start_s"]
-    return [{"start_s": start, "end_s": start, "severity": "high", "category": "speech",
-             "description": "Replik uyuşmuyor. Beklenen: %s | Duyulan: %s"
-                            % (" / ".join(expected) or "(replik yok)", " / ".join(heard))}]
+    start = diff[0]["saniye"]
+    return [{"start_s": start, "end_s": start, **base, "words": diff,
+             "description": f"Replik uyuşmuyor, yanlış kelimeler: {diff_text(diff)}. {full}"}]
 
 
 def review_video(path, prompt, api_key, images=(), roles=None, models=None, log=None):
@@ -185,7 +219,8 @@ def summary(result):
         return "🔍 Otomatik izleme yapılamadı (Gemini yanıt vermedi); video yine de kaydedildi."
     model = result.get("model", "")
     heard = " / ".join(t["text"] for t in result.get("transcript") or [])
-    heard = " Duyulan: " + heard if heard else ""
+    shown = any("Duyulan: " in d["description"] for d in result["defects"][:4])     # kusur satırında zaten var
+    heard = " Duyulan: " + heard if heard and not shown else ""
     if not result["defects"]:
         return f"🔍 İzleme ({model}): kusur bulunmadı." + heard
     items = [f"[{d['start_s']:.1f}–{d['end_s']:.1f} sn, {SEVERITY_TR[d['severity']]}] {d['description']}"

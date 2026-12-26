@@ -22,6 +22,7 @@ kısa fikir ──► Gemini: yönetmen brief'i ──► Gemini: H3 prompt'u (r
 - **Üretimden önce rehber denetimi:** Prompt, resmi `h3-prompt-writing` kurallarına göre denetlenir. Kesin ihlaller (ör. `[Shot 1]` zaman damgası, yanlış konuşmacı sırası, `retention_analysis` biçimi, tanımsız `<Subject N>`) üretimi **durdurur**; kelime sayısı, replik süresi tahmini, ses tarifi ve kişi sayısı gibi konular yalnızca **uyarı** verir. Durdurmayı kapatmak için `h3app/config.py` içinde `AUDIT_BLOCKS_GENERATION = False` yapın.
 - **Bloklar arası tutarlılık:** Uzun videoda karakter ve mekân tanımları tüm bloklarda aynı tutulur; görünüm bilerek değişiyorsa (ıslak saç, çıkarılmış şapka) o bloğun `retention_analysis` satırına `partially_preserved` yazın, tanıma dokunulmaz. Bloklar yazılınca Gemini hepsini birlikte okuyup konum, duruş, eşya, kişi sayısı, ses ve hikâye çelişkilerini listeler (uzun video başına en az bir ek istek; bulgular üretimi durdurmaz, prompt'lar sonradan elle değiştirilirse yinelenmez).
 - **Otomatik kontrol:** Kesme zamanları prompt'la karşılaştırılır; donmuş kareler, sondaki bozulma, stil tutarlılığı ve konuşma varlığı ölçülür. Ses -16 LUFS'a dengelenir; temas sayfası ve %100 kırpıntılar çıkarılır.
+- **İzleme geri bildirimi:** Hangi kelimenin nasıl duyulduğu (ör. `boş → bos`), diğer kusurlar ve verilen karar her video için kaydedilir. `geri_bildirim.jsonl` ve özet `geri_bildirim_raporu.md` Drive'da oturumlar arasında birikir; arayüzde **📝 İzleme Geri Bildirimi** bölümünden de görülür. Uzun video modunda otomatik izleme olmadığı için kayıt tutulmaz.
 - **Kesintiye dayanıklı:** Üretim arka planda koşar; tarayıcı sekmesi kapansa da video kopyalanır, kontrol edilir ve Drive'a yazılır. Geri dönünce **📂 Son Üretimleri Yükle** süren işi izler ya da sonuçları yükler.
 
 ## Hızlı başlangıç (Colab)
@@ -98,6 +99,7 @@ Arayüzü GPU'suz denemek için: `H3APP_FAKE=1 H3APP_FAKE_VIDEO=ornek.mp4 H3APP_
 | `h3app/comfy_client.py` | Arka plandaki ComfyUI sunucusu ve iş kuyruğu |
 | `h3app/qa.py` | Otomatik kalite kontrolü ve ses dengeleme |
 | `h3app/assemble.py` | Uzun video bloklarının birleştirilmesi ve ses miksajı |
+| `h3app/feedback.py` | İzleme geçmişi: yanlış çıkan kelimeler, kusurlar, özet rapor |
 | `h3app/ui.py` | Gradio arayüzü, arka plan işleri, Drive'a kayıt |
 | `build_notebook.py` | Paketi tek bir Colab notebook'una çevirir |
 
