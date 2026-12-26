@@ -123,6 +123,9 @@ REVIEW_MODELS = ("gemini-3-flash-preview", "gemini-3.8-flash")
 # İzleme yüksek önemde kusur bulursa yeni seed ile en fazla bu kadar yeniden deneme; en iyi aday tutulur
 REVIEW_RETRIES = 2
 
+# Resmi H3 rehberinin kesin kuralları (prompt_audit) çiğnenmişse üretim başlamaz; False: yalnızca uyarır
+AUDIT_BLOCKS_GENERATION = True
+
 MIN_SECONDS, MAX_SECONDS = 4, 15
 MAX_TOTAL_SECONDS = 60      # Çok çekimli uzun video üst sınırı (4 blok × 15 sn)
 MIN_SHOT_SECONDS, MAX_SHOT_SECONDS = 2, 15

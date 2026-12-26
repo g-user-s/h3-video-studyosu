@@ -22,13 +22,13 @@ def _imgs(tmp_path, n):
     return out
 
 
-def test_characters_are_numbered_in_order_and_get_speaker_ids():
+def test_characters_are_numbered_in_order_without_fixed_speaker_ids():
     specs = prompt_writer.normalize_roles(ROLES, 4)
     assert [s["char"] for s in specs] == [1, None, 2, None]
-    assert "character 1" in prompt_writer.role_label(specs[0]) and "S1" in prompt_writer.role_label(specs[0])
+    assert "character 1" in prompt_writer.role_label(specs[0]) and "S1" not in prompt_writer.role_label(specs[0])
     assert '"Çaycı Ahmet"' in prompt_writer.role_label(specs[0])
     assert "scene/background" in prompt_writer.role_label(specs[1])
-    assert "character 2" in prompt_writer.role_label(specs[2]) and "S2" in prompt_writer.role_label(specs[2])
+    assert "character 2" in prompt_writer.role_label(specs[2]) and "S2" not in prompt_writer.role_label(specs[2])
     assert "object/prop" in prompt_writer.role_label(specs[3])
     # eksik/bilinmeyen rol karakter sayılır
     assert [s["role"] for s in prompt_writer.normalize_roles([{"role": "??"}], 2)] == [C, C]
@@ -101,13 +101,13 @@ def test_ui_keeps_order_and_roles_with_partial_style_picks(monkeypatch, tmp_path
     n = len(out)
     assert n == 1 + 3 * ui.config.MAX_REF_IMAGES + 1
     gallery, roles = out[0], out[-1]
-    assert [c for _, c in gallery] == ["Görsel 1 · Karakter 1 (S1)", "Görsel 2 · Karakter 2 (S2)",
-                                       "Görsel 3 · Karakter 3 (S3)"]
+    assert [c for _, c in gallery] == ["Görsel 1 · Karakter 1", "Görsel 2 · Karakter 2",
+                                       "Görsel 3 · Karakter 3"]
     assert out[1]["visible"] and not out[4]["visible"]
 
     dds = [C, B, C] + [C] * (ui.config.MAX_REF_IMAGES - 3)
     names = ["Ayşe", "", "Mehmet"] + [""] * (ui.config.MAX_REF_IMAGES - 3)
     roles, gallery = ui._collect_roles(imgs, *dds, *names)
-    assert [c for _, c in gallery] == ["Görsel 1 · Karakter 1 (S1) — Ayşe", "Görsel 2 · Arka plan",
-                                       "Görsel 3 · Karakter 2 (S2) — Mehmet"]
+    assert [c for _, c in gallery] == ["Görsel 1 · Karakter 1 — Ayşe", "Görsel 2 · Arka plan",
+                                       "Görsel 3 · Karakter 2 — Mehmet"]
     assert ui.roles_summary(roles, imgs).count("Karakter") == 2

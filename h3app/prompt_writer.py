@@ -17,7 +17,7 @@ import re
 import time
 import urllib.request
 
-from . import config
+from . import config, prompt_audit
 
 EXAMPLE_INPUT = 'Turkish dialogue, lip sync and acting. A two-person medium shot inside a small traditional Turkish tea house in Cappadocia at dusk. An old man with a white moustache sits across from a young woman, steam rising from tulip tea glasses between them. He says in Turkish, in a warm gravelly voice, "Kızım, dünya çok hızlı dönüyor, bazen durup bakmak lazım." She smiles, nods and answers in Turkish, softly, "Haklısın dede, ama durunca da hep bir şey kaçırıyormuşum gibi hissediyorum." He chuckles and replies, "Kaçıran sensin, bakan değil." Perfect lip sync, natural micro expressions, eyes follow each speaker, hands stay stable around the glasses. Camera: 50mm, shallow depth of field, slow push-in then a gentle shift of focus between faces. Lighting: golden window light with warm lantern fill, soft rim light. Color palette: terracotta, amber, deep teal. Sound: clear synchronized Turkish speech, glass clinks, distant street ambience, soft saz-free ambient room tone. Photoreal cinematic drama.'
 
@@ -31,9 +31,7 @@ BRIEF_EXAMPLES = [
     ('Kapalıçarşı\'da öğle vakti, kırmızı paltolu ve gümüş atkılı bir kadın kalabalığın içinde yürüyor; kamera steadicam ile önünde geri geri gidiyor. Etrafta bağıran esnaflar, fotoğraf çeken turistler, çay tepsisi taşıyan bir çocuk, baharat arabası iten bir adam ve bacakların arasından koşan bir kedi var. İnsanlar önünden geçse de kadının yüzü, saçı ve kıyafeti 15 saniye boyunca hiç değişmesin; arka plandaki yüzler de bozulmasın. Fotogerçekçi, sinematik.', 'Crowd density and identity consistency. A continuous steadicam tracking shot walking backwards in front of a woman in a red coat as she moves through the packed Grand Bazaar in Istanbul at midday, framed wide and full-body from head to feet with the shops visible on both sides; she looks ahead where she is going, not into the lens. Dozens of distinct extras around her: merchants calling out, tourists with cameras, a boy carrying a tea tray, a man pushing a cart of spices, a cat darting between legs. Her face, hair, red coat and silver scarf stay perfectly consistent for the entire 15 seconds, even when people pass between her and the camera. Faces of background people stay stable and do not morph. Lantern light, hanging carpets, copper pots, drifting dust in shafts of sunlight from the vaulted ceiling. Camera: 28mm lens, f/2.8, smooth steadicam, natural motion blur at 180 degree shutter. Color palette: saturated reds, warm ochre, turquoise tiles. Sound: layered crowd murmur as the dominant layer, background bargaining in Turkish between a carpet seller and a customer ("Bu halı kaça?" "Sana özel, bin beş yüz lira abla."), a vendor calling "Buyrun, bakmak bedava!", tea glasses clinking, soft footsteps of flat boots buried under the crowd. Photoreal cinematic.'),
 ]
 
-T2V_FIELDS = ("integrated_multimodal_description:", "overall_soundscape:", "non_diegetic_music:")
-REF_FIELDS = ("subject_definitions:", "summary:", "retention_analysis:", "detailed_description:",
-              "overall_soundscape:", "non_diegetic_music:")
+T2V_FIELDS, REF_FIELDS = prompt_audit.T2V_FIELDS, prompt_audit.REF_FIELDS
 
 # Varsayılan yönetmenlik kuralları (Test 3 geri bildirimi: çok yakın çekim, topuk sesi, pazarlık sesi yok).
 # Hem brief hem H3 prompt adımında kullanılır; kullanıcı açıkça başka bir şey istediyse onun dediği geçerlidir.
@@ -140,8 +138,13 @@ COMMON_RULES = """Hard rules:
   When the user asks for legible or stable text, say explicitly that the text stays exactly spelled,
   legible and stable for the whole video with no morphing letters, no extra words and no subtitles.
 - Dialogue uses speaker IDs (S1), (S2)... and <d>[Language] exact words</d>, e.g. <d>[Turkish] ...</d>.
+  Number the speakers in the order they first speak in THIS video: whoever speaks first is (S1).
+  Describe each speaker's voice (pitch, timbre, pace) outside <d> when they first speak, and state that the
+  lips of the other visible characters stay closed.
 - The whole timeline must fit the requested duration of {seconds} seconds; use "At about N seconds"
-  for timed events inside a single shot, or [Shot N] with "At 00:SS.000" for cuts.
+  for timed events inside a single shot, or [Shot N] with
+  "At 00:SS.000, the camera cuts to ..." for cuts. [Shot 1] never gets a timestamp.
+- overall_soundscape is 1-4 sentences of ambience and physical sounds only; never say there who speaks.
 - Prefer concrete visual and audio details. Keep every requirement of the user (camera, lens,
   lighting, palette, sound, consistency) and do not add music when the user did not ask for any
   (then write non_diegetic_music: N/A).
@@ -192,12 +195,17 @@ Additional rules for reference pictures:
   other people or obstacles pass in front of the subject.
 - When a picture is labelled with a role, follow it exactly (the rules above about people apply to characters):
   * character N: a person; define them as a <Subject> with "Reference role: identity anchor"; when they speak,
-    use speaker ID (SN) and keep the given name.
+    keep the given name and number the speaker by speaking order, not by character number.
   * scene/background: define it as an environment <Subject> with "Reference role: scene anchor"; reproduce its
     architecture, layout, materials, colour palette and light; all characters act inside this place; never
     create a person from this picture and never use it as an identity anchor.
   * object/prop: define it as an object <Subject> with "Reference role: prop reference"; keep its exact shape,
     colours and markings, and show it being used as the request describes.
+- Only something taken from a reference gets a <Subject N> label; describe any other person in plain words.
+- Every defined <Subject N> appears with its label in detailed_description and has its own retention_analysis
+  line: "<Subject N> (appears in [Shot 1], [Shot 2]): fully_preserved - ...". No (Sx) in retention_analysis.
+- Open detailed_description with one or two style sentences before [Shot 1] and make it 350-500 words long.
+- If an extra person enters, count them: never claim a fixed number of people for the whole shot.
 
 {rules}
 
@@ -312,8 +320,10 @@ CROWD_RE = re.compile(r"\b(?:crowd\w*|market\w*|bazaar\w*|souk|festival\w*|stati
                       r"istasyon\w*|meydan\w*|izdiham\w*)", re.I)
 
 
-def check(prompt, request, n_images=0, style=config.DEFAULT_STYLE, audio_mode=config.DEFAULT_AUDIO_MODE, roles=None):
-    """Prompt'taki sorunların listesi; boş liste kullanılabilir demektir."""
+def check(prompt, request, n_images=0, style=config.DEFAULT_STYLE, audio_mode=config.DEFAULT_AUDIO_MODE, roles=None,
+          all_pictures=True):
+    """Prompt'taki sorunların listesi; boş liste kullanılabilir demektir. Rehberin biçim kuralları prompt_audit'tedir.
+    all_pictures=False: uzun videonun tek bloğu; o blokta görünmeyen karakterin görseli anılmayabilir."""
     fields = REF_FIELDS if n_images else T2V_FIELDS
     problems = []
     pos = [prompt.find(f) for f in fields]
@@ -328,7 +338,7 @@ def check(prompt, request, n_images=0, style=config.DEFAULT_STYLE, audio_mode=co
         if lit.strip() and _norm_quotes(lit.strip()) not in norm_prompt:
             problems.append(f'Şu metin harfi harfine korunmamış: "{lit.strip()}"')
     for i in range(1, n_images + 1):
-        if f"<Picture {i}>" not in prompt:
+        if all_pictures and f"<Picture {i}>" not in prompt:
             problems.append(f"<Picture {i}> prompt'ta hiç anılmıyor.")
     if roles and n_images:
         defs = prompt[:prompt.find("summary:")] if "summary:" in prompt else prompt
@@ -410,7 +420,8 @@ ROLES = (ROLE_CHARACTER, ROLE_SCENE, ROLE_OBJECT)
 
 def normalize_roles(roles, n):
     """Her görsel için {'role', 'name', 'char'} listesi (görsel sırasıyla). Rol verilmemişse karakter sayılır;
-    karakterler sırayla 1, 2, … numaralanır ve konuşmacı kimliği (S1, S2…) bu numaradır."""
+    karakterler sırayla 1, 2, … numaralanır. Konuşmacı kimliği (S1, S2…) bundan bağımsızdır: rehbere göre
+    videodaki konuşma sırasıyla verilir."""
     out, k = [], 0
     for i in range(n):
         r = (roles[i] if roles and i < len(roles) else None) or {}
@@ -430,7 +441,7 @@ def role_label(spec):
         return f"role: scene/background{name} — the setting, not a person"
     if spec["role"] == ROLE_OBJECT:
         return f"role: object/prop{name}"
-    return f"role: character {spec['char']}{name} — speaker S{spec['char']} if they talk"
+    return f"role: character {spec['char']}{name}"
 
 
 def _image_parts(images, roles=None):
@@ -575,21 +586,29 @@ def expand(idea, seconds, api_key, model, images=(), log=print, style=config.DEF
 
 
 def rewrite(request, seconds, api_key, model, images=(), retries=1, log=print, style=config.DEFAULT_STYLE,
-            audio_mode=config.DEFAULT_AUDIO_MODE, roles=None):
-    """Brief → H3 prompt'u. (prompt, sorunlar) döner; sorun listesi boşsa tüm denetimlerden geçmiştir."""
+            audio_mode=config.DEFAULT_AUDIO_MODE, roles=None, block=False):
+    """Brief → H3 prompt'u. (prompt, sorunlar) döner; sorun listesi boşsa tüm denetimlerden geçmiştir.
+    block=True: uzun videonun bir bloğu; yalnızca o blokta görünen görseller tanımlanır."""
     images = list(images or ())
     system = system_prompt(seconds, load_guide(), len(images), style, audio_mode)
     head = f"Duration: {seconds} seconds.\n\nUser request:\n{request.strip()}"
+    if block and images:
+        head += ("\n\nThis is one block of a longer video: define only the subjects that really appear in this block; "
+                 "pictures of absent characters may stay unmentioned.")
     prompt, problems = "", ["Gemini yanıt vermedi."]
     contents = [head] + _image_parts(images, roles)
     for attempt in range(retries + 1):
-        prompt = _generate(api_key, model, system, contents, 0.3, log=log, step="H3 prompt'u")
-        problems = check(prompt, request, len(images), style, audio_mode, roles=roles)
+        prompt = prompt_audit.autofix(_generate(api_key, model, system, contents, 0.3, log=log, step="H3 prompt'u"))
+        problems = check(prompt, request, len(images), style, audio_mode, roles=roles, all_pictures=not block)
+        rules = prompt_audit.audit(prompt, seconds, len(images))
+        problems += [e for e in rules["errors"] if e not in problems and not e.startswith(("Eksik bölüm", "Bölümlerin"))]
         if not problems:
             break
         log(f"Gemini çıktısında sorun ({attempt + 1}. deneme): " + " | ".join(problems))
         contents = [head + f"\n\nYour previous answer:\n{prompt}\n\nFix these problems and output the full "
-                    "corrected prompt only:\n- " + "\n- ".join(problems)] + _image_parts(images, roles)
+                    "corrected prompt only:\n- " + "\n- ".join(problems + rules["warnings"])] + _image_parts(images, roles)
+    if rules["warnings"]:
+        log("ℹ️ Rehber önerileri (üretimi durdurmaz): " + " | ".join(rules["warnings"]))
     return prompt, problems
 
 
@@ -810,7 +829,7 @@ def block_request(block_info, style=config.DEFAULT_STYLE, audio_mode=config.DEFA
         start = float(s.get("start_sec", 0.0))
         dur = float(s.get("duration", sec))
         mm, ss = divmod(start, 60.0)
-        ts = f"At {int(mm):02d}:{ss:06.3f}" if j > 1 else "At 00:00.000 (opening shot)"
+        ts = f"At {int(mm):02d}:{ss:06.3f}" if j > 1 else "(opening shot)"
         hold = " Ends with a calm ~0.5-second hold/settling beat before the block ends." if j == len(shots) else ""
         action = absolute_times(str(s.get("action", "")), start, dur)
         sound = absolute_times(str(s.get("sound", "")), start, dur)
@@ -826,15 +845,30 @@ def block_request(block_info, style=config.DEFAULT_STYLE, audio_mode=config.DEFA
 def rewrite_blocks(plan, api_key, model, images=(), retries=1, log=print, style=config.DEFAULT_STYLE,
                    audio_mode=config.DEFAULT_AUDIO_MODE, idea="", roles=None):
     """Plandaki her blok için H3 prompt'u üretir: [{'block', 'seconds', 'request', 'prompt', 'problems'}]."""
-    out = []
+    out, locked = [], {}
     for binfo in blocks_from_plan(plan):
         req = block_request(binfo, style=style, audio_mode=audio_mode, idea=idea)
         log(f"Blok {binfo['block']} ({binfo['seconds']} sn, {len(binfo['shots'])} çekim) H3 prompt'u yazılıyor…")
         prompt, probs = rewrite(req, binfo["seconds"], api_key, model, images=images, retries=retries, log=log,
-                                style=style, audio_mode=audio_mode, roles=roles)
+                                style=style, audio_mode=audio_mode, roles=roles, block=True)
+        # Karakter/mekân tanımları her blokta birebir aynı olsun: ilk geçtiği bloktaki tanım sonrakilere kopyalanır
+        prompt = prompt_audit.lock_definitions(prompt, locked)
         out.append({"block": binfo["block"], "seconds": binfo["seconds"], "request": req,
                     "prompt": prompt, "problems": probs})
     return out
+
+
+def continuity_review(blocks, api_key, model, log=print):
+    """Blokları birlikte Gemini'ye okutur (konum, duruş, eşya, kişi sayısı, ses, hikâye); Türkçe bulgu listesi döner.
+    Tek istek harcar. Yanıt okunamazsa ValueError yükseltir."""
+    if len(blocks) < 2:
+        return []
+    text = _generate(api_key, model, prompt_audit.CONTINUITY_PROMPT, [prompt_audit.continuity_input(blocks)], 0.0,
+                     log=log, step="tutarlılık denetimi")
+    data = _parse_json(text)
+    if not isinstance(data, dict) or not isinstance(data.get("issues"), list):
+        raise ValueError("beklenen 'issues' listesi gelmedi")
+    return prompt_audit.format_issues(data)
 
 
 def shots_to_rows(shots):

@@ -14,7 +14,7 @@ import time
 
 import gradio as gr
 
-from . import assemble, comfy_client, config, graphs, prompt_writer, qa, review, setup_env
+from . import assemble, comfy_client, config, graphs, prompt_audit, prompt_writer, qa, review, setup_env
 
 FAKE = os.environ.get("H3APP_FAKE") == "1"   # yerel arayüz testi: GPU ve Gemini olmadan
 # H3APP_FAKE=1 ile birlikte H3APP_REAL_GEMINI=1: video sahte, Gemini gerçek (yerel prompt denemesi)
@@ -157,7 +157,7 @@ def _role_caption(i, spec):
         return f"Görsel {i} · Arka plan{name}"
     if spec["role"] == prompt_writer.ROLE_OBJECT:
         return f"Görsel {i} · Nesne{name}"
-    return f"Görsel {i} · Karakter {spec['char']} (S{spec['char']}){name}"
+    return f"Görsel {i} · Karakter {spec['char']}{name}"
 
 
 def roles_summary(ref_roles, refs):
@@ -272,6 +272,26 @@ def _ready(typed_key, model):
     if not model or model == "gemini-test-pro":
         return None, model, "❌ Önce 'Modelleri listele' ile bir Gemini modeli seçin."
     return key, model, None
+
+
+def _audit_gate(blocks, n_images, say):
+    """Üretimden hemen önce rehber denetimi: [{'block', 'seconds', 'prompt'}]. Kural hatası varsa False (üretim başlamaz)."""
+    errors, many = [], len(blocks) > 1
+    for b in blocks:
+        r = prompt_audit.audit(b["prompt"], b["seconds"], n_images)
+        tag = f"Blok {b['block']}: " if many else ""
+        errors += [tag + e for e in r["errors"]]
+        if r["warnings"]:
+            say(f"ℹ️ {tag}Rehber önerileri: " + " | ".join(r["warnings"]))
+    errors += prompt_audit.audit_blocks(blocks)
+    if not errors:
+        say("Rehber denetimi geçti.")
+        return True
+    if FAKE or not config.AUDIT_BLOCKS_GENERATION:   # test modu referanslı işte de T2VA örneğini kullanır
+        say("⚠️ Rehber kurallarına aykırı (yine de devam ediliyor): " + " | ".join(errors))
+        return True
+    say(f"❌ Üretim başlatılmadı, prompt'ta {len(errors)} kural hatası var: " + " | ".join(errors))
+    return False
 
 
 def _used_model(notes, model):
@@ -446,9 +466,15 @@ def do_rewrite_blocks(idea, world_anchor, shot_rows, audio_mode, model, typed_ke
     all_probs = [f"Blok {b['block']}: {' | '.join(b['problems'])}" for b in out if b.get("problems")]
     choices = [b["block"] for b in out]
     text = _format_block_prompts(out)
+    if len(out) > 1:
+        try:
+            all_probs += ["Tutarlılık · " + i for i in prompt_writer.continuity_review(out, key, model, log=notes.append)]
+        except Exception as e:
+            notes.append(f"⚠️ Bloklar arası tutarlılık denetimi yapılamadı: {e}")
     if all_probs:
         return (text, gr.update(choices=choices, value=choices[0]),
-                "⚠️ Bazı blok prompt'larında uyarı var:\n- " + "\n- ".join(all_probs))
+                "⚠️ Bazı blok prompt'larında uyarı var:\n- " + "\n- ".join(all_probs)
+                + "".join("\n\n" + n for n in notes))
     return (text, gr.update(choices=choices, value=choices[0]),
             f"✅ {len(out)} blok için H3 prompt'ları hazır ({_used_model(notes, model)}). İsterseniz düzenleyip üretime geçin."
             + "".join("\n\n" + n for n in notes))
@@ -502,6 +528,8 @@ def _generate_long_job(block_prompts_text, world_anchor, shot_rows, audio_mode, 
         yield out(); return
     if audio_mode == "music" and not music_file:
         say("⚠️ Müzikli mod seçildi ancak müzik dosyası yüklenmedi; video ortam sesiyle/sessiz birleştirilecek.")
+    if not _audit_gate(blocks, len(_refs(refs, style, picks, styled)), say):
+        yield out(); return
     if not _lock.acquire(blocking=False):
         say("❌ Başka bir üretim sürüyor; bitmesini bekleyin.")
         yield out(); return
@@ -628,6 +656,10 @@ def _reroll_job(block_num, new_seed, method, block_prompts_text, audio_mode, mus
     if bnum not in bstate["blocks"]:
         say(f"❌ Blok {bnum} mevcut üretimde bulunamadı.")
         yield out(); return
+    edited = {b["block"]: b["prompt"] for b in _parse_block_prompts(block_prompts_text)}.get(bnum)
+    if not _audit_gate([{"block": bnum, "seconds": bstate["blocks"][bnum]["seconds"],
+                         "prompt": edited or bstate["blocks"][bnum]["prompt"]}], len(bstate.get("images") or []), say):
+        yield out(); return
     if not _lock.acquire(blocking=False):
         say("❌ Başka bir üretim sürüyor; bitmesini bekleyin.")
         yield out(); return
@@ -744,6 +776,8 @@ def _generate_job(h3_prompt, methods, resolution, seconds, seed, idea, brief, re
         yield out(); return
     request = (brief or "").strip() or (idea or "").strip()
     images = _refs(refs, style, picks, styled)
+    if not _audit_gate([{"block": 1, "seconds": int(seconds), "prompt": h3_prompt}], len(images), say):
+        yield out(); return
     problems = prompt_writer.check(h3_prompt, request, len(images), style, roles=_roles(ref_roles, refs))
     if problems:
         say("⚠️ Prompt uyarısı (yine de devam ediliyor): " + " | ".join(problems))
@@ -1322,8 +1356,8 @@ def build():
             ref_preview = gr.Gallery(label="Önizleme (numara ve rol)", columns=3, height=180, scale=1,
                                      interactive=False)
         with gr.Accordion("Görsel rolleri: hangi görsel kim ya da ne?", open=True):
-            gr.Markdown("Her görsel için rol seçin. **Karakter**ler yükleme sırasıyla Karakter 1, 2… olur ve "
-                        "konuşurlarsa S1, S2… konuşmacısıdır. **Arka plan / mekân** görselinden kişi çıkarılmaz, sahne "
+            gr.Markdown("Her görsel için rol seçin. **Karakter**ler yükleme sırasıyla Karakter 1, 2… olur; "
+                        "konuşmacı numarasını (S1, S2…) konuşma sırası belirler. **Arka plan / mekân** görselinden kişi çıkarılmaz, sahne "
                         "o mekânda geçer. **Nesne** bir eşyadır. İsterseniz ad verin (ör. Çaycı Ahmet) ve fikirde bu "
                         "adla anın.", elem_classes="h3-note")
             role_rows, role_dds, role_names = [], [], []
