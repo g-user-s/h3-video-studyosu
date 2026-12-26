@@ -309,3 +309,25 @@ def test_reroll_is_checked_against_other_blocks(monkeypatch):
     # Diğer iki blok arasındaki eski fark, üçüncü bloğun yenilenmesini durdurmaz
     assert ui._audit_gate([{"block": 3, "seconds": 10, "prompt": GOOD}], 3, said.append,
                           others=other + [{"block": 2, "prompt": drift}])
+
+
+def test_subject_named_only_by_pronoun_is_reported():
+    p = GOOD.replace("cuts to <Subject 1> in <Subject 3>. <Subject 1> (S2) answers", "cuts to a close-up in <Subject 3>. He (S2) answers")
+    assert any("<Subject 1> [2]" in w and "zamir" in w for w in warns(p))
+    p = GOOD.replace("[Shot 2] At", "[Shot 2] At 00:05.000, the camera cuts to a close-up as she smiles.\n[Shot 3] At")
+    assert any("[Shot 2] kişileri yalnızca zamirle" in w for w in warns(p))
+
+
+def test_blocks_get_earlier_definitions_and_unsure_subjects_are_reported(monkeypatch, tmp_path):
+    img = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "referans.png")
+    twins = GOOD.replace("<Picture 2>", "<Picture 1>").replace("the old man", "the person").replace("the young woman", "the person")
+    # İkinci blokta aynı görselden, numarası tutmayan bir kişi: tahmin edilmez, bildirilir
+    lone = twins.replace("<Subject 2>", "<Subject 9>").replace("<Subject 1>", "<Subject 8>")
+    fake = install(monkeypatch, [twins, lone], tmp_path)
+    plan = {"world_anchor": "x", "shots": [{"block": b, "shot": 1, "duration": 10, "action": "x"} for b in (1, 2)]}
+    monkeypatch.setattr(prompt_writer, "check", lambda *a, **k: [])
+    out = prompt_writer.rewrite_blocks(plan, "k", "m", images=[img] * 3, log=lambda m: None)
+    assert "Definitions already used" not in fake.calls[0][1]
+    assert "Definitions already used" in fake.calls[1][1] and "with a mustard cardigan" in fake.calls[1][1]
+    assert any("belirsiz" in p and "<Subject 8>" in p and "<Subject 9>" in p for p in out[1]["problems"])
+    assert not any("belirsiz" in p for p in out[0]["problems"])

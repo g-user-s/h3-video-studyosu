@@ -332,7 +332,10 @@ def _check_reference(sec, shots, errors, warnings):
             said = {int(x) for x in _SHOT_RE.findall(app.group(1))}
             if said - numbers:
                 errors.append(f"retention_analysis: <Subject {n}> olmayan bir çekime atıf yapıyor {sorted(said - numbers)}.")
-            # Tersi (yazılı ama etiketle anılmamış) normaldir: rehberin kendi örneğinde de var
+            # Mekân etiketsiz de her çekimdedir; kişi ise zamirle ("he", "she") anılınca kimliği belirsiz kalır
+            unnamed = sorted((said & numbers) - {k for k, body in shots if f"<Subject {n}>" in _mask(body)})
+            if unnamed and _kind(defs.get(n, "")) == "char":
+                warnings.append(f"<Subject {n}> {unnamed} numaralı çekimde görünüyor ama etiketiyle anılmıyor; zamir yerine etiketi yaz.")
             lost = sorted(set(_visible_in(n, shots)) - said)
             if lost:
                 warnings.append(f"retention_analysis: <Subject {n}> {lost} numaralı çekimde de görünüyor ama satırında yazmıyor.")
@@ -343,6 +346,11 @@ def _check_reference(sec, shots, errors, warnings):
             if f"<Subject {n}>" not in masked:
                 (warnings if _kind(defs[n]) == "style" else errors).append(
                     f"<Subject {n}> tanımlı ama detailed_description içinde hiç geçmiyor; ya sahnede etiketle ya da tanımdan çıkar.")
+    chars = [n for n, t in defs.items() if _kind(t) == "char"]
+    for k, body in shots:
+        if chars and re.search(r"\b(?:he|she|his|her|him|they|their)\b", _mask(body), re.I) \
+                and not any(f"<Subject {n}>" in body for n in chars) and "(S" not in _mask(body):
+            warnings.append(f"[Shot {k}] kişileri yalnızca zamirle anıyor; hangi <Subject N> olduğunu yaz.")
     if "<d>" in desc and sum(_kind(t) == "char" for t in defs.values()) >= 2 and not _LOCK_RE.search(masked):
         warnings.append("Konuşma kilidi yok: detailed_description içinde konuşmayanların dudaklarının kapalı olduğunu yaz.")
     words = len(desc.split())
@@ -425,6 +433,19 @@ def _pair(cur, known):
             if same:
                 out[a["n"]] = same[0]
     return out
+
+
+def unmatched(prompt, known):
+    """Önceki bloklardaki bir özneyle aynı görselden gelen ama hangisi olduğu kesin anlaşılamayan özne numaraları."""
+    cur = _subjects(prompt)
+    pairs = _pair(cur, known)
+    return [a["n"] for a in cur if a["n"] not in pairs
+            and any(a["pics"] & b["pics"] and a["kind"] == b["kind"] for b in known)]
+
+
+def known_definitions(locked):
+    """Sonraki blok yazılırken Gemini'ye verilecek, kilitlenmiş tanımlar."""
+    return "\n".join(b["text"] for b in locked)
 
 
 def _bare(text, numbers):

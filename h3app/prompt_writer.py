@@ -201,6 +201,7 @@ Additional rules for reference pictures:
     create a person from this picture and never use it as an identity anchor.
   * object/prop: define it as an object <Subject> with "Reference role: prop reference"; keep its exact shape,
     colours and markings, and show it being used as the request describes.
+- In every shot, name each visible subject by its <Subject N> label at least once; never only as "he" or "she".
 - Only something taken from a reference gets a <Subject N> label; describe any other person in plain words.
 - Every defined <Subject N> appears with its label in detailed_description and has its own retention_analysis
   line: "<Subject N> (appears in [Shot 1], [Shot 2]): fully_preserved - ...". No (Sx) in retention_analysis.
@@ -589,15 +590,20 @@ def expand(idea, seconds, api_key, model, images=(), log=print, style=config.DEF
 
 
 def rewrite(request, seconds, api_key, model, images=(), retries=1, log=print, style=config.DEFAULT_STYLE,
-            audio_mode=config.DEFAULT_AUDIO_MODE, roles=None, block=False):
+            audio_mode=config.DEFAULT_AUDIO_MODE, roles=None, block=False, known=""):
     """Brief → H3 prompt'u. (prompt, sorunlar) döner; sorun listesi boşsa tüm denetimlerden geçmiştir.
-    block=True: uzun videonun bir bloğu; yalnızca o blokta görünen görseller tanımlanır."""
+    block=True: uzun videonun bir bloğu; yalnızca o blokta görünen görseller tanımlanır.
+    known: önceki blokların özne tanımları; aynı kişi/mekân aynı numara ve aynı sözlerle yazılsın."""
     images = list(images or ())
     system = system_prompt(seconds, load_guide(), len(images), style, audio_mode)
     head = f"Duration: {seconds} seconds.\n\nUser request:\n{request.strip()}"
     if block and images:
         head += ("\n\nThis is one block of a longer video: define only the subjects that really appear in this block; "
                  "pictures of absent characters may stay unmentioned.")
+        if known:
+            head += ("\n\nDefinitions already used in earlier blocks. When one of these subjects appears in this block, copy "
+                     "its definition word for word with the same <Subject N> number; give a new subject the next free "
+                     f"number. Speaker IDs (Sx) still follow the speaking order of this block:\n{known}")
     prompt, problems = "", ["Gemini yanıt vermedi."]
     contents = [head] + _image_parts(images, roles)
     for attempt in range(retries + 1):
@@ -853,8 +859,13 @@ def rewrite_blocks(plan, api_key, model, images=(), retries=1, log=print, style=
         req = block_request(binfo, style=style, audio_mode=audio_mode, idea=idea)
         log(f"Blok {binfo['block']} ({binfo['seconds']} sn, {len(binfo['shots'])} çekim) H3 prompt'u yazılıyor…")
         prompt, probs = rewrite(req, binfo["seconds"], api_key, model, images=images, retries=retries, log=log,
-                                style=style, audio_mode=audio_mode, roles=roles, block=True)
+                                style=style, audio_mode=audio_mode, roles=roles, block=True,
+                                known=prompt_audit.known_definitions(locked))
         # Karakter/mekân tanımları her blokta birebir aynı olsun: ilk geçtiği bloktaki tanım sonrakilere kopyalanır
+        unsure = prompt_audit.unmatched(prompt, locked)
+        if unsure:
+            probs = probs + ["Önceki bloklardaki hangi kişi/nesne olduğu belirsiz: " + ", ".join(f"<Subject {n}>" for n in unsure)
+                             + "; aynı kişiyse önceki bloktaki numara ve tanımı kullanın."]
         prompt, relocked = prompt_audit.lock_definitions(prompt, locked)
         if relocked:
             log(f"🔒 Blok {binfo['block']}: " + ", ".join(f"<Subject {n}>" for n in relocked)
