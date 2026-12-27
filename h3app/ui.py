@@ -14,7 +14,7 @@ import time
 
 import gradio as gr
 
-from . import assemble, comfy_client, config, graphs, prompt_writer, qa, review, setup_env
+from . import assemble, comfy_client, config, feedback, graphs, prompt_audit, prompt_writer, qa, review, setup_env
 
 FAKE = os.environ.get("H3APP_FAKE") == "1"   # yerel arayüz testi: GPU ve Gemini olmadan
 # H3APP_FAKE=1 ile birlikte H3APP_REAL_GEMINI=1: video sahte, Gemini gerçek (yerel prompt denemesi)
@@ -157,7 +157,7 @@ def _role_caption(i, spec):
         return f"Görsel {i} · Arka plan{name}"
     if spec["role"] == prompt_writer.ROLE_OBJECT:
         return f"Görsel {i} · Nesne{name}"
-    return f"Görsel {i} · Karakter {spec['char']} (S{spec['char']}){name}"
+    return f"Görsel {i} · Karakter {spec['char']}{name}"
 
 
 def roles_summary(ref_roles, refs):
@@ -272,6 +272,83 @@ def _ready(typed_key, model):
     if not model or model == "gemini-test-pro":
         return None, model, "❌ Önce 'Modelleri listele' ile bir Gemini modeli seçin."
     return key, model, None
+
+
+def _save_feedback(entries, say):
+    """İzleme geçmişine yazar (Drive'dakiyle birleştirerek); hata üretimi durdurmaz. Yazılan dosyaları döner."""
+    try:
+        paths = feedback.save(entries, config.OUTPUT_DIR, _state.get("drive_dir"))
+        _sync_to_drive(paths)
+        return paths
+    except Exception as e:
+        say(f"   ⚠️ Geri bildirim kaydedilemedi: {str(e)[:150]}")
+        return []
+
+
+def show_feedback(video=None):
+    """Tüm oturumların izleme özeti (Drive bağlıysa oradaki geçmişle birlikte) ve işaretlenebilir videolar:
+    (rapor, video listesi, seçili videonun kelimeleri)."""
+    try:
+        rows = feedback.load(config.OUTPUT_DIR, _state.get("drive_dir"))
+        videos = feedback.markable(rows)
+        names = [v for _, v in videos]
+        video = video if video in names else (names[0] if names else None)
+        return feedback.report(rows), gr.update(choices=videos, value=video), pick_feedback(video)
+    except Exception as e:
+        return f"⚠️ Geri bildirim okunamadı: {e}", gr.update(), gr.update()
+
+
+def pick_feedback(video):
+    """Seçilen videonun yanlış kelimeleri; henüz işaretlenmemiş olanlar seçili gelir."""
+    e = next((x for x in feedback.load(config.OUTPUT_DIR, _state.get("drive_dir")) if x["video"] == video), None)
+    choices = feedback.items(e) if e else []
+    return gr.update(choices=choices, value=[k for label, k in choices if not label.endswith("]")])
+
+
+def add_missed_feedback(video, expected, heard):
+    """Gemini'nin kaçırdığı hatayı ekler; başarılıysa yazı kutularını boşaltır."""
+    if not video:
+        return "⚠️ Önce bir video seçin.", gr.update(), gr.update(), gr.update(), gr.update()
+    try:
+        _sync_to_drive(feedback.add_missed(video, expected, heard, config.OUTPUT_DIR, _state.get("drive_dir")))
+    except Exception as e:
+        return f"⚠️ Kaydedilemedi: {e}", gr.update(), gr.update(), gr.update(), gr.update()
+    return (*show_feedback(video), gr.update(value=""), gr.update(value=""))
+
+
+def mark_feedback(video, keys, value):
+    """Seçilen kelimeleri işaretler, kaydeder ve özeti yeniler."""
+    if not video or not keys:
+        return "⚠️ Önce bir video ve en az bir kelime seçin.", gr.update(), gr.update()
+    try:
+        _sync_to_drive(feedback.mark(video, keys, value, config.OUTPUT_DIR, _state.get("drive_dir")))
+    except Exception as e:
+        return f"⚠️ İşaret kaydedilemedi: {e}", gr.update(), gr.update()
+    return show_feedback(video)
+
+
+def _audit_gate(blocks, n_images, say, others=()):
+    """Üretimden hemen önce rehber denetimi: [{'block', 'seconds', 'prompt'}]. Kural hatası varsa False (üretim başlamaz).
+    others: tek blok yenilenirken diğer bloklar; yalnızca yenilenen blokla tanım farkları için okunur."""
+    errors, many = [], len(blocks) > 1
+    for b in blocks:
+        r = prompt_audit.audit(b["prompt"], b["seconds"], n_images)
+        tag = f"Blok {b['block']}: " if many else ""
+        errors += [tag + e for e in r["errors"]]
+        if r["warnings"]:
+            say(f"ℹ️ {tag}Rehber önerileri: " + " | ".join(r["warnings"]))
+    if others:
+        errors += prompt_audit.audit_blocks(sorted([*blocks, *others], key=lambda b: b["block"]), only=blocks[0]["block"])
+    else:
+        errors += prompt_audit.audit_blocks(blocks)
+    if not errors:
+        say("Rehber denetimi geçti.")
+        return True
+    if FAKE or not config.AUDIT_BLOCKS_GENERATION:   # test modu referanslı işte de T2VA örneğini kullanır
+        say("⚠️ Rehber kurallarına aykırı (yine de devam ediliyor): " + " | ".join(errors))
+        return True
+    say(f"❌ Üretim başlatılmadı, prompt'ta {len(errors)} kural hatası var: " + " | ".join(errors))
+    return False
 
 
 def _used_model(notes, model):
@@ -446,9 +523,15 @@ def do_rewrite_blocks(idea, world_anchor, shot_rows, audio_mode, model, typed_ke
     all_probs = [f"Blok {b['block']}: {' | '.join(b['problems'])}" for b in out if b.get("problems")]
     choices = [b["block"] for b in out]
     text = _format_block_prompts(out)
+    if len(out) > 1:
+        try:
+            all_probs += ["Tutarlılık · " + i for i in prompt_writer.continuity_review(out, key, model, log=notes.append)]
+        except Exception as e:
+            notes.append(f"⚠️ Bloklar arası tutarlılık denetimi yapılamadı: {e}")
     if all_probs:
         return (text, gr.update(choices=choices, value=choices[0]),
-                "⚠️ Bazı blok prompt'larında uyarı var:\n- " + "\n- ".join(all_probs))
+                "⚠️ Bazı blok prompt'larında uyarı var:\n- " + "\n- ".join(all_probs)
+                + "".join("\n\n" + n for n in notes))
     return (text, gr.update(choices=choices, value=choices[0]),
             f"✅ {len(out)} blok için H3 prompt'ları hazır ({_used_model(notes, model)}). İsterseniz düzenleyip üretime geçin."
             + "".join("\n\n" + n for n in notes))
@@ -502,6 +585,8 @@ def _generate_long_job(block_prompts_text, world_anchor, shot_rows, audio_mode, 
         yield out(); return
     if audio_mode == "music" and not music_file:
         say("⚠️ Müzikli mod seçildi ancak müzik dosyası yüklenmedi; video ortam sesiyle/sessiz birleştirilecek.")
+    if not _audit_gate(blocks, len(_refs(refs, style, picks, styled)), say):
+        yield out(); return
     if not _lock.acquire(blocking=False):
         say("❌ Başka bir üretim sürüyor; bitmesini bekleyin.")
         yield out(); return
@@ -628,6 +713,11 @@ def _reroll_job(block_num, new_seed, method, block_prompts_text, audio_mode, mus
     if bnum not in bstate["blocks"]:
         say(f"❌ Blok {bnum} mevcut üretimde bulunamadı.")
         yield out(); return
+    edited = {b["block"]: b["prompt"] for b in _parse_block_prompts(block_prompts_text)}.get(bnum)
+    if not _audit_gate([{"block": bnum, "seconds": bstate["blocks"][bnum]["seconds"],
+                         "prompt": edited or bstate["blocks"][bnum]["prompt"]}], len(bstate.get("images") or []), say,
+                       others=[{"block": k, "prompt": v["prompt"]} for k, v in bstate["blocks"].items() if k != bnum]):
+        yield out(); return
     if not _lock.acquire(blocking=False):
         say("❌ Başka bir üretim sürüyor; bitmesini bekleyin.")
         yield out(); return
@@ -744,6 +834,8 @@ def _generate_job(h3_prompt, methods, resolution, seconds, seed, idea, brief, re
         yield out(); return
     request = (brief or "").strip() or (idea or "").strip()
     images = _refs(refs, style, picks, styled)
+    if not _audit_gate([{"block": 1, "seconds": int(seconds), "prompt": h3_prompt}], len(images), say):
+        yield out(); return
     problems = prompt_writer.check(h3_prompt, request, len(images), style, roles=_roles(ref_roles, refs))
     if problems:
         say("⚠️ Prompt uyarısı (yine de devam ediliyor): " + " | ".join(problems))
@@ -864,6 +956,14 @@ def _generate_job(h3_prompt, methods, resolution, seconds, seed, idea, brief, re
                     cand["inceleme"] = res
                     say("   " + review.summary(res))
                 cands.append(cand)
+                if rv_on:
+                    bad = review.blocking(cand["inceleme"])
+                    cand["kayit"] = feedback.entry(
+                        name, time.strftime("%Y-%m-%d %H:%M:%S"), config.METHODS[method]["label"], s_used, attempt + 1,
+                        h3_prompt, cand["inceleme"],
+                        feedback.UNWATCHED if cand["inceleme"] is None else feedback.ACCEPTED if not bad
+                        else feedback.REGENERATED if attempt < retries else feedback.GAVE_UP)
+                    files += [p for p in _save_feedback([cand["kayit"]], say) if p not in files]
                 # Her aday biter bitmez bilgi.json ve dosyalar diske ve Drive'a (kesinti koruması)
                 info["videolar"][method] = {"adaylar": [{k: c[k] for k in ("dosya", "seed", "sure_sn", "inceleme")}
                                                         for c in cands]}
@@ -874,13 +974,15 @@ def _generate_job(h3_prompt, methods, resolution, seconds, seed, idea, brief, re
                 if not review.blocking(cand["inceleme"]):
                     break
                 if attempt < retries:
+                    why = review.diff_text(cand["kayit"]["yanlis_kelimeler"])
                     say(f"🔁 Yüksek önemde kusur var; yeni seed ({int(seed) + 1000 * (attempt + 1)}) ile yeniden "
-                        f"üretiliyor ({attempt + 1}/{retries}).")
+                        f"üretiliyor ({attempt + 1}/{retries})." + (f" Yanlış kelimeler: {why}" if why else ""))
                     yield out()
             best = min(cands, key=lambda c: review.score(c["inceleme"])) if rv_on else cands[-1]
             videos[method] = best["dest"]
             info["videolar"][method].update({k: best[k] for k in ("dosya", "seed", "sure_sn", "kontrol", "inceleme")})
             if rv_on:
+                _save_feedback([{**best["kayit"], "secildi": True}], say)
                 say(f"⭐ Seçilen: {best['dosya']} (seed {best['seed']}, {len(cands)} aday) — "
                     f"izleme: {review.short(best['inceleme'])}")
             if review.blocking(best["inceleme"]):
@@ -1322,8 +1424,8 @@ def build():
             ref_preview = gr.Gallery(label="Önizleme (numara ve rol)", columns=3, height=180, scale=1,
                                      interactive=False)
         with gr.Accordion("Görsel rolleri: hangi görsel kim ya da ne?", open=True):
-            gr.Markdown("Her görsel için rol seçin. **Karakter**ler yükleme sırasıyla Karakter 1, 2… olur ve "
-                        "konuşurlarsa S1, S2… konuşmacısıdır. **Arka plan / mekân** görselinden kişi çıkarılmaz, sahne "
+            gr.Markdown("Her görsel için rol seçin. **Karakter**ler yükleme sırasıyla Karakter 1, 2… olur; "
+                        "konuşmacı numarasını (S1, S2…) konuşma sırası belirler. **Arka plan / mekân** görselinden kişi çıkarılmaz, sahne "
                         "o mekânda geçer. **Nesne** bir eşyadır. İsterseniz ad verin (ör. Çaycı Ahmet) ve fikirde bu "
                         "adla anın.", elem_classes="h3-note")
             role_rows, role_dds, role_names = [], [], []
@@ -1388,6 +1490,28 @@ def build():
         checks = gr.Gallery(label="Kontrol: videonun anları ve %100 kırpıntılar (eller, yüz, yazı)", columns=2,
                             height=360, interactive=False)
         files = gr.File(label="İndir (videolar, prompt, bilgi, kontrol)", file_count="multiple", interactive=False)
+
+        with gr.Accordion("📝 İzleme Geri Bildirimi (hangi kelimeler yanlış çıktı?)", open=False):
+            fb_btn = gr.Button("Özeti göster / yenile", elem_id="geri-bildirim")
+            gr.Markdown("Gemini de yanlış duyabilir. Videoyu dinleyin, sonra farkları işaretleyin.")
+            fb_video = gr.Dropdown(choices=[], label="Video (✔ = işaretlendi)", interactive=True, elem_id="gb-video")
+            fb_words = gr.CheckboxGroup(choices=[], label="Farklar (beklenen → duyulan)", interactive=True, elem_id="gb-kelime")
+            with gr.Row():
+                fb_false = gr.Button("👂 Gemini yanlış duymuş", elem_id="gb-yanlis-alarm")
+                fb_real = gr.Button("❌ Gerçekten yanlış söylenmiş", elem_id="gb-gercek")
+                fb_clear = gr.Button("↩️ İşareti kaldır", elem_id="gb-kaldir")
+            with gr.Row():
+                fb_exp = gr.Textbox(label="Gemini kaçırdıysa: beklenen", placeholder="boş", elem_id="gb-beklenen")
+                fb_heard = gr.Textbox(label="Sizin duyduğunuz (boş: söylenmedi)", placeholder="bos", elem_id="gb-duyulan")
+                fb_add = gr.Button("➕ Kaçırılan hatayı ekle", elem_id="gb-ekle")
+            fb_view = gr.Markdown()
+            fb_out = [fb_view, fb_video, fb_words]
+            fb_btn.click(show_feedback, fb_video, fb_out)
+            fb_add.click(add_missed_feedback, [fb_video, fb_exp, fb_heard], fb_out + [fb_exp, fb_heard])
+            fb_video.input(pick_feedback, fb_video, fb_words)
+            fb_false.click(lambda v, k: mark_feedback(v, k, feedback.FALSE_ALARM), [fb_video, fb_words], fb_out)
+            fb_real.click(lambda v, k: mark_feedback(v, k, feedback.REAL), [fb_video, fb_words], fb_out)
+            fb_clear.click(lambda v, k: mark_feedback(v, k, None), [fb_video, fb_words], fb_out)
 
         with gr.Accordion("🎬 Uzun Video · Çok Çekimli Kurgu (15–60 sn)", open=False):
             gr.Markdown(

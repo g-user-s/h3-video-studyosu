@@ -14,12 +14,16 @@ kısa fikir ──► Gemini: yönetmen brief'i ──► Gemini: H3 prompt'u (r
 
 - **⚡ Hızlı üretim:** Arayüzün en üstünde tek düğmeli panel: fikir, süre, stil ve yöntem seçilir, **Fikirden videoya: hepsini yap** ile brief, prompt ve video sırayla yapılır; durum tek satırda yazar (`⏳ 1/3 …`, `⏳ 3/3 …`, `✅ Hazır: …` ya da `❌ Hata: …`).
 - **Fikirden prompt'a:** Gemini önce fikri kamera, ışık, ses ve oyunculuk ayrıntılarıyla bir brief'e, sonra MiniMax-H3'ün resmi `h3-prompt-writing` yapısına çevirir. Tırnak içindeki ekran yazıları ve Türkçe replikler harfi harfine korunur ve denetlenir.
-- **Referanslı mod (Ref2VA):** En fazla 9 görsel yüklenebilir ve her birine rol verilir: **Karakter** (yükleme sırasıyla Karakter 1, 2… ve konuşurlarsa S1, S2…), **Arka plan / mekân** (sahne o yerde geçer, görselden kişi çıkarılmaz) ya da **Nesne**. İsteğe bağlı ad verilebilir (ör. "Çaycı Ahmet") ve fikirde o adla anılabilir. Karakterlerin kimliği video boyunca korunur.
+- **Referanslı mod (Ref2VA):** En fazla 9 görsel yüklenebilir ve her birine rol verilir: **Karakter** (yükleme sırasıyla Karakter 1, 2…; konuşmacı numarasını konuşma sırası belirler), **Arka plan / mekân** (sahne o yerde geçer, görselden kişi çıkarılmaz) ya da **Nesne**. İsteğe bağlı ad verilebilir (ör. "Çaycı Ahmet") ve fikirde o adla anılabilir. Karakterlerin kimliği video boyunca korunur.
 - **Stiller:** Gerçek dünya, Anime, Disney-Pixar tarzı 3D ve Suluboya. Çizgi/3D stillerde referans görsel önce Gemini ile o stilde yeniden çizdirilebilir.
 - **Üç yöntem:** Pika H3 Flex (6 adım), MiniMax-H3 (20 adım), MiniMax-H3 Turbo (4/8 adım).
 - **Uzun video (15–60 sn):** Fikir 15 saniyelik çok çekimli bloklara bölünür, bloklar kare-tam birleştirilir. İki ses modu var: konuşmalı sahne ya da yüklediğiniz telifsiz müzikle konuşmasız kurgu. Beğenmediğiniz tek bir blok yeni seed ile yeniden üretilebilir.
 - **Otomatik izleme ve yeniden üretim:** Her video bitince Gemini videoyu **sesiyle birlikte izler** ve zaman damgalı kusur listesi verir (fazladan el/kişi, elden ele ışınlanan nesne, istenmeyen bakış açısı, kimlik kayması, anlamsız yazı, replik ve dudak uyumu, ilk/son 2 saniye). Yüksek önemde kusur varsa yeni seed ile en fazla 2 kez (ayarlanabilir) yeniden üretilir ve en az kusurlu aday seçilir. İzleme için `gemini-2.5-flash` → `gemini-3-flash-preview` kullanılır; bir kör testte ikisi de gerçek bir hatayı (kadraja giren gövdesiz el) buldu, `3.5-flash-lite` bulamadığı için izlemede kullanılmaz. Gemini'ye ulaşılamazsa video yine kaydedilir.
+- **Üretimden önce rehber denetimi:** Prompt, resmi `h3-prompt-writing` kurallarına göre denetlenir. Kesin ihlaller (ör. `[Shot 1]` zaman damgası, yanlış konuşmacı sırası, `retention_analysis` biçimi, tanımsız `<Subject N>`) üretimi **durdurur**; kelime sayısı, replik süresi tahmini, ses tarifi ve kişi sayısı gibi konular yalnızca **uyarı** verir. Durdurmayı kapatmak için `h3app/config.py` içinde `AUDIT_BLOCKS_GENERATION = False` yapın.
+- **Bloklar arası tutarlılık:** Uzun videoda karakter ve mekân tanımları tüm bloklarda aynı tutulur; görünüm bilerek değişiyorsa (ıslak saç, çıkarılmış şapka) o bloğun `retention_analysis` satırına `partially_preserved` yazın, tanıma dokunulmaz. Bloklar yazılınca Gemini hepsini birlikte okuyup konum, duruş, eşya, kişi sayısı, ses ve hikâye çelişkilerini listeler (uzun video başına en az bir ek istek; bulgular üretimi durdurmaz, prompt'lar sonradan elle değiştirilirse yinelenmez).
 - **Otomatik kontrol:** Kesme zamanları prompt'la karşılaştırılır; donmuş kareler, sondaki bozulma, stil tutarlılığı ve konuşma varlığı ölçülür. Ses -16 LUFS'a dengelenir; temas sayfası ve %100 kırpıntılar çıkarılır.
+- **İzleme geri bildirimi:** Hangi kelimenin nasıl duyulduğu (ör. `boş → bos`), diğer kusurlar ve verilen karar her video için kaydedilir. `geri_bildirim.jsonl` ve özet `geri_bildirim_raporu.md` Drive'da oturumlar arasında birikir; arayüzde **📝 İzleme Geri Bildirimi** bölümünden de görülür. Orada her fark “Gemini yanlış duymuş” ya da “Gerçekten yanlış söylenmiş” diye işaretlenebilir; rapor yanlış alarmları ve gereksiz yeniden üretimleri ayrı sayar. Gemini'nin kaçırdığı hatayı da buradan ekleyebilirsiniz.
+- **Kör dinleme:** Replikler ayrı bir istekte, prompt gösterilmeden yalnızca sesten yazıya dökülür; model beklenen repliği görünce telaffuz hatasını düzeltip yazıyordu. Replikli video başına bir ek istek harcar. Bitmiş videolarda denemek için: `python tools/kor_dinleme_testi.py video.mp4 --beklenen "Dede, bir numaralı koltuk boş mu?"` Uzun video modunda otomatik izleme olmadığı için kayıt tutulmaz.
 - **Kesintiye dayanıklı:** Üretim arka planda koşar; tarayıcı sekmesi kapansa da video kopyalanır, kontrol edilir ve Drive'a yazılır. Geri dönünce **📂 Son Üretimleri Yükle** süren işi izler ya da sonuçları yükler.
 
 ## Hızlı başlangıç (Colab)
@@ -53,7 +57,7 @@ MiniMax-H3 Turbo henüz gerçek GPU'da ölçülmedi.
 
 ## Gemini modelleri
 
-Prompt yazımı sırayla şu modelleri dener: `gemini-4-hydrogen` → `gemini-3.8-flash` → `gemini-3.5-flash-lite` → `gemma-4-31b-it`. Her model ilk metin parçasını en fazla **10 saniye** içinde göndermelidir. Göndermezse ya da yoğunluk/kota hatası (503/429) verirse uygulama beklemeden sıradakine geçer ve bunu arayüzde yazar. Sıra ve süre [`h3app/config.py`](h3app/config.py) içinde değiştirilebilir.
+Prompt yazımı sırayla şu modelleri dener: `gemini-helium` → `gemini-3.8-flash` → `gemini-3.5-flash-lite` → `gemma-4-31b-it`. Her model ilk metin parçasını en fazla **45 saniye** içinde göndermelidir. Göndermezse ya da yoğunluk/kota hatası (503/429) verirse uygulama beklemeden sıradakine geçer ve bunu arayüzde yazar. Sıra ve süre [`h3app/config.py`](h3app/config.py) içinde değiştirilebilir.
 
 Ücretsiz Gemini katmanında model başına günlük istek sınırı düşüktür (ör. 20). Hangi modellerin sizin anahtarınızla yanıt verdiğini ve ne kadar sürdüğünü görmek için:
 
@@ -73,6 +77,12 @@ pip install -r requirements-dev.txt
 python -m pytest -q
 ```
 
+Hazır prompt'ları Gemini ve GPU olmadan denetlemek için (kural hatasında çıkış kodu 1; bir dosyada birden çok blok olabilir):
+
+```bash
+python tools/h3_rehber_kontrol.py prompt.txt --saniye 15
+```
+
 Kodu değiştirdikten sonra notebook'u yeniden üretin; her modül kendi `%%writefile` hücresine yazılır:
 
 ```bash
@@ -84,11 +94,13 @@ Arayüzü GPU'suz denemek için: `H3APP_FAKE=1 H3APP_FAKE_VIDEO=ornek.mp4 H3APP_
 | Dosya | Görev |
 |---|---|
 | `h3app/prompt_writer.py` | Gemini ile brief, H3 prompt'u, çekim planı; çıktı denetimi; model zinciri |
+| `h3app/prompt_audit.py` | Resmi H3 rehberi kurallarının ve bloklar arası tutarlılığın denetimi |
 | `h3app/graphs.py` | ComfyUI API grafikleri (T2VA ve Ref2VA; Pika, H3, Turbo) |
 | `h3app/setup_env.py` | ComfyUI kurulumu, model indirme ve SHA-256 doğrulama |
 | `h3app/comfy_client.py` | Arka plandaki ComfyUI sunucusu ve iş kuyruğu |
 | `h3app/qa.py` | Otomatik kalite kontrolü ve ses dengeleme |
 | `h3app/assemble.py` | Uzun video bloklarının birleştirilmesi ve ses miksajı |
+| `h3app/feedback.py` | İzleme geçmişi: yanlış çıkan kelimeler, kusurlar, özet rapor |
 | `h3app/ui.py` | Gradio arayüzü, arka plan işleri, Drive'a kayıt |
 | `build_notebook.py` | Paketi tek bir Colab notebook'una çevirir |
 
@@ -98,7 +110,7 @@ Arayüzü GPU'suz denemek için: `H3APP_FAKE=1 H3APP_FAKE_VIDEO=ornek.mp4 H3APP_
 - Bilgisayar uzun süre uykuda kalırsa Colab runtime'ı silebilir. Bitmiş videolar Drive'a yazıldığı için korunur; yarım kalan üretim kaybolur.
 - Uzun video (çok bloklu) modu gerçek GPU'da 30 saniye / 2 blokla denendi (A100, 17 Kasım 2026: ~6 dk kurulum + blok başına ~11 dk; replikler ve kesmeler plandaki yerlerinde). Daha uzun (45–60 sn) videolar henüz denenmedi. Bu modda bloklar Gemini'nin otomatik izlemesinden geçmez; yalnızca kesme ve ses kontrolü yapılır.
 - Gerçek GPU'da yalnızca tek referans görselle üretim yapıldı; birden fazla görsel ve rol (karakter + arka plan + nesne) henüz denenmedi.
-- Prompt'ta yazı yasağı olsa da model bazen camdan ya da uzaktan görünen binalarda bulanık, kısmen okunabilir tabela çiziyor (17 Kasım 2026'daki iki gerçek denemede görüldü). Otomatik izleme bunu "orta" önemde bildirir; yeniden üretim tetiklenmez.
+- Prompt'ta yazı yasağı olsa da model bazen camdan ya da uzaktan görünen binalarda bulanık, kısmen okunabilir tabela çiziyor (17 Kasım ve 26 Aralık 2026 gerçek denemelerinde görüldü; yeni seed düzeltmedi). Bu yüzden istenmeyen arka plan yazısı en fazla "orta" kusur sayılır ve tek başına yeniden üretim başlatmaz. Prompt'ta tırnak içinde istenen bir yazı yanlış çıkarsa ya da altyazı/filigran belirirse önem düşürülmez.
 - H3 tek üretimde 5–15 saniye için eğitilmiştir; daha uzun videolar bloklar hâlinde üretilir.
 
 ## Lisanslar

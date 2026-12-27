@@ -110,18 +110,30 @@ DEFAULT_STYLE = "real"
 # Ses seviyesi standardı (EBU R128 loudnorm hedefi)
 TARGET_LUFS = -16.0
 
-# Prompt yazımı için model zinciri (kullanıcının sırası, 16.11.2026): önce varsayılan, yanıt gelmezse yedekler sırayla.
+# Prompt yazımı için model zinciri (kullanıcının sırası, 16.11.2026; 26.12.2026'da Helium başa alındı
+# ve Hydrogen zincirden çıkarıldı): önce varsayılan, yanıt gelmezse yedekler sırayla.
 # Arayüzde başka bir model seçilirse o önce denenir, ardından bu zincir. Gemma sistem talimatını mesajın başında alır.
-GEMINI_MODEL = "gemini-4-hydrogen"
+# 26.12.2026 Colab ölçümü (3'er deneme): gemini-helium ort. 2,4 sn, gemini-4-helium ort. 3,6 sn.
+# gemini-helium resmî ad, gemini-4-helium geçici takma ad. Yerel ölçümle kimlik kararı verilmez.
+GEMINI_MODEL = "gemini-helium"
 GEMINI_FALLBACK_MODELS = ("gemini-3.8-flash", "gemini-3.5-flash-lite", "gemma-4-31b-it")
 # Her model ilk metin parçasını bu kadar saniyede göndermezse ya da yoğunsa (503/429) sıradakine geçilir
-FIRST_CHUNK_SECONDS = 10
+# 26.12.2026 gerçek üretim: 10 sn'de gemini-helium ve 3.8-flash yetişemedi, prompt'u lite model yazdı. Model uzun
+# talimatı okuyup düşünürken metin göndermez; "OK" yazdıran kısa hız testi bunu ölçmez.
+FIRST_CHUNK_SECONDS = 45
+# Düşünme seviyesi (listede olmayan model kendi varsayılanını kullanır; Helium'un varsayılanı high, daha yavaş)
+THINKING_LEVELS = {"gemini-helium": "medium"}
 # Üretilen videoyu izleyen Gemini modelleri (sırayla). 16.11.2026 kör testinde fazladan eli 2.5-flash ve
 # 3-flash-preview buldu, 3.5-flash-lite kaçırdı: izlemede lite model kullanılmaz. 17.11.2026: gemini-2.5-flash
 # yeni kullanıcılara kapatıldı (404 NOT_FOUND), zincirden çıkarıldı; yedek olarak lite olmayan 3.8-flash.
+# 26.12.2026 kör dinleme (gerçek H3 sesi, 3'er deneme): kullanıcının da duyduğu "kâğıt → kaat"ı yalnızca
+# 3-flash-preview yakaladı (3/3) ve temiz videoda yanlış alarm vermedi; 3.8-flash ile helium kaçırdı.
 REVIEW_MODELS = ("gemini-3-flash-preview", "gemini-3.8-flash")
 # İzleme yüksek önemde kusur bulursa yeni seed ile en fazla bu kadar yeniden deneme; en iyi aday tutulur
 REVIEW_RETRIES = 2
+
+# Resmi H3 rehberinin kesin kuralları (prompt_audit) çiğnenmişse üretim başlamaz; False: yalnızca uyarır
+AUDIT_BLOCKS_GENERATION = True
 
 MIN_SECONDS, MAX_SECONDS = 4, 15
 MAX_TOTAL_SECONDS = 60      # Çok çekimli uzun video üst sınırı (4 blok × 15 sn)
